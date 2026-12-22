@@ -862,7 +862,8 @@ async fn remote_state(State(app): Shared) -> Json<Value> {
     // never "off" while viewers still see the vertical picture
     let stream = if wide.on() || !tall.on() { wide } else { tall }.status();
     let emotes: Vec<Value> = s.emotes.list.iter().map(|e| json!({"file": e.file, "name": e.name})).collect();
-    Json(json!({"emotes": emotes, "screen": app.engine.overlay.screen(), "stream": stream,
+    let scenes: Vec<Value> = s.scenes.iter().filter(|_| s.advanced).map(|c| json!({"id": c.id, "name": c.name, "screen": c.screen})).collect();
+    Json(json!({"emotes": emotes, "scenes": scenes, "scene": s.scene, "screen": app.engine.overlay.screen(), "stream": stream,
                 "muted": app.engine.muted.load(std::sync::atomic::Ordering::Relaxed)}))
 }
 
@@ -878,6 +879,7 @@ fn remote_router(app: Arc<App>) -> Router {
         .route("/emotes/{file}/fire", post(fire))
         .route("/mute/{on}", post(mute))
         .route("/screen/{screen}", post(screen))
+        .route("/scene/{id}", post(async |State(app): Shared, Path(id): Path<String>| press(app, &format!("scene:{id}")).await))
         .layer(middleware::from_fn_with_state(app.clone(), remote_guard))
         .with_state(app)
 }

@@ -1,34 +1,88 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Onair remote</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Onair remote</title>
 <style>
-:root { color-scheme: dark; } * { box-sizing: border-box; }
-body { margin: 0; padding: 12px; background: #17343a; color: #f2f5ee; font: 16px system-ui, sans-serif; }
-button { font: inherit; color: inherit; background: #2f5a64; border: 1px solid #4d757a; border-radius: 12px; padding: 12px; min-height: 48px; touch-action: manipulation; }
-button[aria-pressed=true] { border-color: #ffd24a; box-shadow: inset 0 0 0 1px #ffd24a; } button:active { background: #4d757a; }
-#top { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
-#pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; } #pads img { width: 100%; aspect-ratio: 1; object-fit: contain; display: block; }
-#say { min-height: 22px; margin: 0 0 10px; }
-</style></head><body><p id="say" role="status"></p><div id="top"></div><div id="pads"></div>
+:root { color-scheme: dark; } * { box-sizing: border-box; } [hidden] { display: none !important; }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column; gap: 10px; overflow: hidden; background: #17343a; color: #f2f5ee; font: 16px system-ui, sans-serif; touch-action: manipulation; user-select: none; -webkit-user-select: none;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+button { font: inherit; color: inherit; background: #2f5a64; border: 1px solid #4d757a; border-radius: 12px; padding: 8px 14px; min-height: 44px; min-width: 44px; }
+button[aria-pressed=true] { background: #ffd24a; border-color: #ffd24a; color: #21112b; font-weight: 600; } button:active { background: #4d757a; }
+:focus-visible { outline: 3px solid #ffd24a; outline-offset: 2px; }
+#bar { display: flex; align-items: center; gap: 8px; } #say { flex: 1; margin: 0; overflow-wrap: anywhere; } #bar button { flex: none; } #mute[aria-pressed=true] { background: #b3261e; border-color: #ff8a80; color: #fff; }
+#top { flex: none; display: flex; flex-wrap: wrap; gap: 8px; max-height: 40dvh; overflow-y: auto; } #top button { flex: 1 1 auto; max-width: 100%; overflow-wrap: anywhere; } #top .scene { border-color: #c9746b; }
+/* pads never scroll: more emotes than cells makes the cells smaller */
+#pads { flex: 1; min-height: 0; display: grid; gap: 10px; grid-template: repeat(var(--rows), minmax(0, 1fr)) / repeat(var(--cols), minmax(0, 1fr)); }
+#pads button { min-width: 0; min-height: 0; padding: 4px; display: flex; align-items: center; justify-content: center; } #pads img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+#pads.tight { gap: 3px; } #pads.tight button { padding: 1px; border-radius: 6px; } #pads .failed { border-color: #ff8a80; box-shadow: 0 0 0 2px #ff8a80; } #empty { margin: auto; color: #b9cbca; }
+dialog { width: min(360px, calc(100vw - 24px)); border: 1px solid #4d757a; border-radius: 18px; padding: 20px; background: #21454d; color: inherit; } dialog::backdrop { background: #0008; } h2 { margin: 0 0 12px; font-size: 20px; }
+.step { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .step span { flex: 1; } output { min-width: 28px; text-align: center; font-weight: 700; } dialog > button { width: 100%; margin-top: 8px; } .dim { color: #b9cbca; margin: 0 0 6px; }
+/* sideways on a phone: the buttons on the left, the pads on the right */
+@media (orientation: landscape) and (max-height: 520px) { body { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 2fr) minmax(0, 3fr); } #top { grid-column: 1; max-height: none; align-content: start; } #pads, #empty { grid-area: 1 / 2 / 3 / 3; } }
+</style></head><body>
+<div id="bar"><p id="say" role="status"></p><button id="mute" hidden></button><button id="gear" aria-label="Size of the grid">⚙</button></div>
+<div id="top" role="group" aria-label="What viewers see"></div><div id="pads"></div><p id="empty" hidden>No emotes yet. Add some in Onair on your computer.</p>
+<dialog id="sheet" aria-labelledby="gridTitle"><h2 id="gridTitle">Emote buttons</h2>
+  <div class="step"><span>Columns</span><button data-step="cols" data-by="-1" aria-label="Fewer columns">−</button><output id="cols"></output><button data-step="cols" data-by="1" aria-label="More columns">+</button></div>
+  <div class="step"><span>Rows</span><button data-step="rows" data-by="-1" aria-label="Fewer rows">−</button><output id="rows"></output><button data-step="rows" data-by="1" aria-label="More rows">+</button></div>
+  <p class="dim" id="note"></p><button id="full" hidden>Full screen</button><button id="done">Done</button></dialog>
 <script>
 "use strict";
 const KEY = new URLSearchParams(location.search).get("key") || "", $ = (i) => document.getElementById(i);
-const SCREENS = { none: "Live picture", starting: "Starting soon", brb: "Be right back", ending: "Ending soon", border: "Border" };
-let S, drawn = "";
+const SCREENS = { none: "Live picture", starting: "Starting soon", brb: "Be right back", ending: "Ending soon", offline: "Offline", border: "Border" };
+let S, drawn = "", pads = "", problem = 0, asked = 0;
 async function call(path, method = "POST") {
-  const r = await fetch(path, { method, headers: { "x-key": KEY } });
+  const r = await fetch(path, { method, headers: { "x-key": KEY }, signal: AbortSignal.timeout(5000) });
   if (!r.ok) throw new Error(r.status === 403 ? "Scan the code in the app again." : "That did not work.");
   return r.json();
 }
-const button = (text, on, path) => { const b = document.createElement("button"); b.textContent = text; b.setAttribute("aria-pressed", on); b.onclick = () => call(path()).then(load).catch(say); return b; };
-const say = (e) => ($("say").textContent = e.message || e);
-async function load() {
-  S = await call("/state", "GET");
-  say(S.stream.phase === "live" ? "You are live" : S.stream.phase === "off" ? "Not live" : S.stream.phase);
-  const key = JSON.stringify([S.emotes, S.screen, S.muted]);
-  if (key === drawn) return;
-  drawn = key;
-  $("top").replaceChildren(...Object.entries(SCREENS).map(([id, t]) => button(t, S.screen === id, () => "/screen/" + id)), button(S.muted ? "Unmute microphone" : "Mute microphone", S.muted, () => "/mute/" + !S.muted));
-  $("pads").replaceChildren(...S.emotes.map((e) => { const b = button("", false, () => `/emotes/${e.file}/fire`), i = new Image(); i.src = `/media/${e.file}?key=${KEY}`; i.alt = e.name || "Emote"; b.removeAttribute("aria-pressed"); b.append(i); return b; }));
+const say = (text) => { if ($("say").textContent !== text) $("say").textContent = text; };
+const fail = (e) => { problem = Date.now(); say(["TypeError", "TimeoutError", "AbortError"].includes(e.name) ? "No connection to the computer." : e.message); };
+const press = (path) => { navigator.vibrate?.(15); return call(path).then(load); };
+const button = (text, path) => { const b = document.createElement("button"); b.textContent = text; b.onclick = () => press(path).catch(fail); return b; };
+
+// The grid has one size for upright and one for sideways. Storage can be blocked: then it is forgotten, nothing more
+const upright = matchMedia("(orientation: portrait)"), usual = { p: { cols: 3, rows: 4 }, l: { cols: 4, rows: 3 } }, chosen = {};
+const way = () => (upright.matches ? "p" : "l"), size = (k) => { const id = k + way(); let v = chosen[id]; try { v ??= +localStorage.getItem(id); } catch {} return Math.min(8, Math.max(1, v || usual[way()][k])); };
+function grid() {
+  const n = S ? S.emotes.length : 0, cols = size("cols"), rows = size("rows");
+  // too many to fit: as many columns as keep the buttons biggest
+  const { width, height } = $("pads").getBoundingClientRect(), side = (c, r) => Math.min(width / c, height / r);
+  let c = cols, r = Math.max(rows, Math.ceil(n / cols));
+  if (n > cols * rows) for (let k = cols + 1; k <= n; k++) if (side(k, Math.ceil(n / k)) > side(c, r)) [c, r] = [k, Math.ceil(n / k)];
+  $("pads").style.setProperty("--cols", c); $("pads").style.setProperty("--rows", r); $("pads").classList.toggle("tight", side(c, r) < 64);
+  $("cols").textContent = cols; $("rows").textContent = rows;
+  $("note").textContent = (n > cols * rows ? `Your ${n} emotes don't fit, so the buttons are smaller. ` : "") + "Upright and sideways each have their own size.";
 }
-(async function loop() { if (!document.hidden) await load().catch((e) => say(e instanceof TypeError ? "No connection to the computer." : e)); setTimeout(loop, 2000); })();
+window.onresize = grid;
+for (const b of document.querySelectorAll("[data-step]")) b.onclick = () => { const k = b.dataset.step, v = Math.min(8, Math.max(1, size(k) + +b.dataset.by)); chosen[k + way()] = v; try { localStorage.setItem(k + way(), v); } catch {} grid(); };
+$("gear").onclick = () => $("sheet").showModal(); $("done").onclick = () => $("sheet").close();
+if (document.documentElement.requestFullscreen) { $("full").hidden = false; $("full").onclick = () => { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}); $("sheet").close(); }; }
+$("mute").onclick = () => press("/mute/" + !S.muted).catch(fail);
+
+async function load() {
+  const turn = ++asked, now = await call("/state", "GET");
+  if (turn !== asked) return; // a newer answer is on its way
+  S = now;
+  if (Date.now() - problem > 3000) say(S.stream.phase === "live" ? "You are live" : S.stream.phase === "off" ? "Not live" : S.stream.phase);
+  const key = JSON.stringify(S.scenes), list = JSON.stringify(S.emotes);
+  if (key !== drawn) {
+    drawn = key;
+    // as in the app: with scenes, those take the place of "Live picture"
+    const scenes = S.scenes.map((c) => { const b = button(c.name, "/scene/" + encodeURIComponent(c.id)); b.className = "scene"; b.isOn = () => c.id === S.scene && ["none", c.screen].includes(S.screen); return b; });
+    const screens = Object.entries(SCREENS).filter(([id]) => id !== "none" || !scenes.length).map(([id, t]) => { const b = button(t, "/screen/" + id); b.isOn = () => S.screen === id; return b; });
+    $("top").replaceChildren(...scenes, ...screens); grid();
+  }
+  for (const b of $("top").children) b.setAttribute("aria-pressed", b.isOn());
+  const mic = S.muted ? "Mic is off" : "Mute mic"; $("mute").hidden = false; $("mute").setAttribute("aria-pressed", S.muted); if ($("mute").textContent !== mic) $("mute").textContent = mic;
+  if (list !== pads) {
+    pads = list;
+    $("empty").hidden = S.emotes.length > 0; $("pads").hidden = !S.emotes.length;
+    $("pads").replaceChildren(...S.emotes.map((e) => {
+      const b = document.createElement("button"), i = new Image(), file = encodeURIComponent(e.file); i.src = `/media/${file}?key=${KEY}`; i.alt = e.name || "Emote"; b.append(i);
+      b.onclick = () => press(`/emotes/${file}/fire`).catch((x) => { b.className = "failed"; setTimeout(() => (b.className = ""), 600); fail(x); });
+      return b;
+    }));
+    grid();
+  }
+}
+(async function loop() { if (!document.hidden) await load().catch(fail); setTimeout(loop, 2000); })();
 </script></body></html>

@@ -88,6 +88,12 @@ Pick **Border** under "Viewers see": the game plays in a smaller window, with th
 are on the Screens page. A scene can bring the border (or another screen) with it, with its own window shape. In the vertical
 picture the game goes under the bar, with the next video of that layout, usually the camera, below it.
 
+## Phone remote
+
+**More, Phone as remote** shows a code to scan. The phone then switches scenes and screens, mutes the microphone and fires emotes; it
+cannot go live or change settings. The gear sets how many emote buttons fit, apart for upright and sideways. It is plain HTTP on
+your own network, so only turn it on where you trust the network. "Disconnect all phones" makes the old code useless.
+
 ## Shortcuts
 
 **More, See and change shortcuts** lists a key for everything: going live, recording, muting, screens, scenes, emotes and what is
