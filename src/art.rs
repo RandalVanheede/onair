@@ -1,5 +1,5 @@
-//! EmoteDeck's artwork as SVG in the user's four colours: the mascot, the icons, the top bar and the border.
-use crate::overlay::escape;
+//! EmoteDeck's artwork as SVG in the user's four colours: the mascot, the icons, the top bar, the border and the full screens.
+use crate::overlay::{Screen, escape};
 use crate::settings::Screens;
 use std::fmt::Write;
 
@@ -21,6 +21,10 @@ pub fn defs(s: &Screens) -> String {
         r##"<defs>{}{}{}{}<radialGradient id="bodyC" cx=".38" cy=".3" r=".8"><stop stop-color="{}"/><stop offset=".45" stop-color="{}"/><stop offset="1" stop-color="{night}"/></radialGradient>
 <linearGradient id="barG" x2="0" y2="1"><stop stop-color="{}"/><stop offset=".45" stop-color="{ground}"/><stop offset="1" stop-color="{night}"/></linearGradient>
 <linearGradient id="skyG" x2="0" y2="1"><stop stop-color="{}"/><stop offset=".55" stop-color="{ground}"/><stop offset="1" stop-color="{}"/></linearGradient>
+<linearGradient id="nightG" x2="0" y2="1"><stop stop-color="{}"/><stop offset=".55" stop-color="{night}"/><stop offset="1" stop-color="{}"/></linearGradient>
+<radialGradient id="bodyP" cx=".38" cy=".3" r=".8"><stop stop-color="{}"/><stop offset=".45" stop-color="{}"/><stop offset="1" stop-color="{night}"/></radialGradient>
+<radialGradient id="moonG" cx=".35" cy=".35"><stop stop-color="#fff"/><stop offset=".6" stop-color="{}"/><stop offset="1" stop-color="{}"/></radialGradient>
+<linearGradient id="mugG"><stop stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient>{}
 <filter id="soft" x="-10%" y="-50%" width="120%" height="200%"><feGaussianBlur stdDeviation="10"/></filter></defs>"##,
         fade("haloP", &s.accent, 0.7),
         fade("haloC", &s.glow, 0.7),
@@ -31,28 +35,80 @@ pub fn defs(s: &Screens) -> String {
         mix(&s.ground, "#ffffff", 0.12),
         mix(&s.ground, "#000000", 0.35),
         mix(&s.ground, "#ffffff", 0.12),
+        mix(&s.night, "#000000", 0.6),
+        mix(&s.night, "#ffffff", 0.1),
+        mix(&s.accent, "#ffffff", 0.55),
+        mix(&s.accent, &s.night, 0.4),
+        mix(&s.accent, "#ffffff", 0.82),
+        mix(&s.accent, "#ffffff", 0.45),
+        mix(&s.glow, "#ffffff", 0.5),
+        mix(&s.glow, "#000000", 0.25),
+        fade("haloW", "#ffffff", 0.55),
         ground = s.ground,
         night = s.night,
     )
 }
 
-/// In a space of 140 by 130; needs `defs`.
-pub fn mascot(s: &Screens) -> String {
+/// How the mascot looks on this screen, in a space of 140 by 130; needs `defs`. On "Ending soon" its right arm is a piece of its own.
+pub fn mascot(s: &Screens, screen: Screen, blink: bool) -> String {
+    let (off, wave) = (screen == Screen::Offline, screen == Screen::Ending);
+    let (glow, accent) = (&s.glow, &s.accent);
+    let (color, body) = if off { (accent, "bodyP") } else { (glow, "bodyC") };
+    let line = r##"fill="none" stroke="#fff" stroke-linecap="round""##;
+    let (face, extra) = match screen {
+        Screen::Brb | Screen::Offline => (
+            format!(r##"<path d="M50 64q6 5 12 0M78 64q6 5 12 0" {line} stroke-width="3.5"/><circle cx="70" cy="78" r="3" fill="#fff"/>"##),
+            if off {
+                format!(
+                    r##"<path d="M34 40Q70 -2 106 34Q120 40 126 58Q112 44 98 42Z" fill="{accent}"/><path d="M50 22Q70 6 92 16" {line} stroke-width="3" opacity=".45"/>
+<path d="M32 40Q70 20 108 36" {line} stroke-width="8"/><circle cx="126" cy="60" r="8" fill="#fff"/><circle cx="123" cy="57" r="3" fill="{glow}" opacity=".5"/>"##
+                )
+            } else {
+                format!(
+                    r##"<path d="M120 92q8 0 8 8t-8 8" fill="none" stroke="{glow}" stroke-width="4"/><rect x="100" y="88" width="22" height="24" rx="5" fill="url(#mugG)" stroke="#fff" stroke-width="2"/>
+<rect x="104" y="92" width="4" height="14" rx="2" fill="#fff" opacity=".6"/>"##
+                )
+            },
+        ),
+        Screen::Ending => (format!(r##"<path d="M50 66q6-9 12 0M78 66q6-9 12 0" {line} stroke-width="3.5"/><path d="M62 76q8 10 16 0z" fill="#fff"/>"##), String::new()),
+        _ => (
+            format!(
+                r##"<ellipse cx="56" cy="62" rx="5" ry="{ry}" fill="#fff"/><ellipse cx="84" cy="62" rx="5" ry="{ry}" fill="#fff"/><path d="M64 76q6 6 12 0" {line} stroke-width="3"/>"##,
+                ry = if blink { 0.7 } else { 7.0 }
+            ),
+            format!(
+                r##"<path d="M30 60C30 6 110 6 110 60" fill="none" stroke="#fff" stroke-width="5"/>
+<rect x="20" y="50" width="16" height="26" rx="7" fill="{accent}" stroke="#fff" stroke-width="2"/><rect x="104" y="50" width="16" height="26" rx="7" fill="{accent}" stroke="#fff" stroke-width="2"/>
+<rect x="23" y="54" width="4" height="12" rx="2" fill="#fff" opacity=".6"/><rect x="107" y="54" width="4" height="12" rx="2" fill="#fff" opacity=".6"/>"##
+            ),
+        ),
+    };
     format!(
         r##"<ellipse cx="70" cy="122" rx="36" ry="5" fill="#000" opacity=".3"/>
-<ellipse cx="54" cy="112" rx="11" ry="7" fill="{glow}" stroke="#fff" stroke-width="1.5"/><ellipse cx="86" cy="112" rx="11" ry="7" fill="{glow}" stroke="#fff" stroke-width="1.5"/>
-<path d="M30 76q-14 6-12 20M110 76q14 6 12 20" fill="none" stroke="{glow}" stroke-width="8" stroke-linecap="round"/>
-<path d="{BODY}" fill="none" stroke="{glow}" stroke-width="14" opacity=".22"/><path d="{BODY}" fill="url(#bodyC)" stroke="{glow}" stroke-width="4"/>
+<ellipse cx="54" cy="112" rx="11" ry="7" fill="{color}" stroke="#fff" stroke-width="1.5"/><ellipse cx="86" cy="112" rx="11" ry="7" fill="{color}" stroke="#fff" stroke-width="1.5"/>
+<path d="M30 76q-14 6-12 20" fill="none" stroke="{color}" stroke-width="8" stroke-linecap="round"/>{arm}
+<path d="{BODY}" fill="none" stroke="{color}" stroke-width="14" opacity=".22"/><path d="{BODY}" fill="url(#{body})" stroke="{color}" stroke-width="4"/>
 <path d="M40 86Q70 108 100 86" fill="none" stroke="#000" stroke-width="6" opacity=".18" stroke-linecap="round"/>
 <ellipse cx="52" cy="38" rx="13" ry="7" fill="#fff" opacity=".55" transform="rotate(-28 52 38)"/><circle cx="68" cy="30" r="3" fill="#fff" opacity=".75"/>
-<circle cx="46" cy="74" r="6" fill="{accent}" opacity=".75"/><circle cx="94" cy="74" r="6" fill="{accent}" opacity=".75"/>
-<ellipse cx="56" cy="62" rx="5" ry="7" fill="#fff"/><ellipse cx="84" cy="62" rx="5" ry="7" fill="#fff"/><path d="M64 76q6 6 12 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
-<path d="M30 60C30 6 110 6 110 60" fill="none" stroke="#fff" stroke-width="5"/>
-<rect x="20" y="50" width="16" height="26" rx="7" fill="{accent}" stroke="#fff" stroke-width="2"/><rect x="104" y="50" width="16" height="26" rx="7" fill="{accent}" stroke="#fff" stroke-width="2"/>
-<rect x="23" y="54" width="4" height="12" rx="2" fill="#fff" opacity=".6"/><rect x="107" y="54" width="4" height="12" rx="2" fill="#fff" opacity=".6"/>"##,
-        glow = s.glow,
-        accent = s.accent
+<circle cx="46" cy="74" r="6" fill="{accent}" opacity=".75"/><circle cx="94" cy="74" r="6" fill="{accent}" opacity=".75"/>{face}{extra}"##,
+        arm = if wave { String::new() } else { arm(color) },
     )
+}
+
+/// The right arm, which turns around (110, 76).
+pub fn arm(color: &str) -> String {
+    format!(r##"<path d="M110 76q14 6 12 20" fill="none" stroke="{color}" stroke-width="8" stroke-linecap="round"/>"##)
+}
+
+/// What floats up from the mascot, two in turns: steam from the mug, or snores.
+pub fn rising(s: &Screens, screen: Screen) -> Option<[String; 2]> {
+    let steam = |x: i32| format!(r##"<path d="M{x} 82q-4-6 0-12t0-12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" opacity=".8"/>"##);
+    let snore = |x: i32, y: i32| format!(r##"<text x="{x}" y="{y}" font-size="14" fill="{}">z</text>"##, s.glow);
+    match screen {
+        Screen::Brb => Some([steam(106) + &snore(100, 22), steam(114) + &snore(108, 14)]),
+        Screen::Offline => Some([snore(100, 22), snore(108, 14)]),
+        _ => None,
+    }
 }
 
 /// A small picture in 100 by 100 for each kind of alert, with a halo that sticks out; needs `defs`.
@@ -106,7 +162,7 @@ pub fn bar(s: &Screens, tall: bool) -> Option<(String, f32)> {
         u(from),
         u(top + height / 2.0 - pet * if tall { 0.47 } else { 0.55 }),
         u(pet) / 140.0,
-        mascot(s),
+        mascot(s, Screen::Border, false),
         glow = s.glow,
     );
     for (i, (kind, label, name)) in items.iter().enumerate() {
@@ -160,14 +216,12 @@ pub fn border(s: &Screens, shape: &str, tall: bool) -> String {
     let (x, y, gw, gh) = window(s, shape, tall);
     let (line, round) = if tall { (8.64, 25.9) } else { (8.64, 26.9) };
     let ring = format!(r##"x="{}" y="{}" width="{}" height="{}" rx="{}""##, x - line / 2.0, y - line / 2.0, gw + line, gh + line, round - line / 2.0);
-    let scale = h / 900.0;
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700">{}
-<rect width="{w}" height="{h}" fill="{night}"/><rect width="{w}" height="{h}" fill="url(#skyG)"/><g transform="translate({} 0) scale({scale})">{}</g>
+<rect width="{w}" height="{h}" fill="{night}"/><rect width="{w}" height="{h}" fill="url(#skyG)"/>{}
 <rect {ring} fill="none" stroke="{glow}" stroke-width="{}" filter="url(#soft)"/><rect {ring} fill="{night}" stroke="{glow}" stroke-width="{line}"/>{}</svg>"##,
         defs(s),
-        (w - 1600.0 * scale) / 2.0,
-        backdrop(s),
+        backdrop(s, false, w, h),
         line * 2.0,
         bar(s, tall).map(|b| b.0).unwrap_or_default(),
         night = s.night,
@@ -175,63 +229,276 @@ pub fn border(s: &Screens, shape: &str, tall: bool) -> String {
     )
 }
 
-/// Dust, small shapes, clouds and fairy lights in 1600 by 900.
-fn backdrop(s: &Screens) -> String {
+/// Dust, clouds and fairy lights, with small shapes around the middle. By night the lights are out and the moon is up.
+fn backdrop(s: &Screens, off: bool, w: f32, h: f32) -> String {
     let mut seed = 11u32;
     let mut rnd = move || {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (seed >> 8) as f32 / (1u32 << 24) as f32
     };
-    let mut out = r##"<circle cx="160" cy="260" r="420" fill="url(#orbP)"/><circle cx="1480" cy="640" r="460" fill="url(#orbC)"/>"##.to_string();
+    let (white, black) = ("#ffffff", "#000000");
+    let base = if off { &s.night } else { &s.ground };
+    // the scenery is 1600 by 900, and loses its sides in a tall picture
+    let scale = h / 900.0;
+    let mut out = format!(
+        r##"<g transform="translate({} 0) scale({scale})"><circle cx="160" cy="260" r="420" fill="url(#orbP)"/><circle cx="1480" cy="640" r="460" fill="url(#orbC)"/>"##,
+        (w - 1600.0 * scale) / 2.0
+    );
     for _ in 0..70 {
         let _ = write!(out, r##"<circle cx="{}" cy="{}" r="{}" fill="#fff" opacity="{}"/>"##, rnd() * 1600.0, rnd() * 620.0, 0.8 + rnd() * 2.0, 0.15 + rnd() * 0.5);
     }
-    let white = "#ffffff".to_string();
-    for i in 0..30 {
-        let c = [&s.accent, &s.glow, &white][i % 3];
-        let line = format!(r##"stroke="{c}" stroke-linecap="round" stroke-linejoin="round""##);
-        let body = match (rnd() * 6.0) as u32 {
-            0 => format!(r##"<path d="{HEART}" fill="{c}" fill-opacity=".25" {line} stroke-width="9"/>"##),
-            1 => format!(r##"<circle cx="50" cy="50" r="36" fill="none" {line} stroke-width="10"/>"##),
-            2 => format!(r##"<circle cx="50" cy="50" r="24" fill="{c}"/><circle cx="43" cy="42" r="7" fill="#fff" opacity=".6"/>"##),
-            3 => format!(r##"<path d="M50 10v80M10 50h80" {line} stroke-width="12"/>"##),
-            4 => format!(r##"<path d="M64 8A42 42 0 1 0 92 62A34 34 0 1 1 64 8Z" fill="{c}"/>"##),
-            _ => format!(r##"<path d="M24 70a16 16 0 0 1 2-32a22 22 0 0 1 42-6a18 18 0 0 1 8 38z" fill="{c}" fill-opacity=".2" {line} stroke-width="7"/>"##),
-        };
-        let (x, y, size) = (32.0 + rnd() * 1500.0, 90.0 + rnd() * 594.0, 0.16 + rnd() * 0.38);
-        let _ = write!(out, r##"<g transform="translate({x} {y}) rotate({}) scale({size})" opacity="{}">{body}</g>"##, rnd() * 40.0 - 20.0, 0.5 + rnd() * 0.5);
+    if off {
+        let _ = write!(
+            out,
+            r##"<circle cx="1360" cy="190" r="170" fill="url(#haloW)"/><circle cx="1360" cy="190" r="78" fill="url(#moonG)"/><circle cx="1338" cy="172" r="12" fill="{c}" opacity=".45"/><circle cx="1384" cy="214" r="17" fill="{c}" opacity=".35"/>"##,
+            c = mix(&s.accent, white, 0.45)
+        );
     }
-    let g = &s.ground;
-    let rows = [(700.0, 80.0, 120.0, 130, mix(g, &white, 0.25), mix(g, &white, 0.5)), (770.0, 65.0, 100.0, 110, mix(g, &white, 0.12), mix(g, &white, 0.4)), (840.0, 55.0, 85.0, 95, mix(g, "#000000", 0.15), mix(g, &white, 0.32))];
-    for (y, least, most, step, fill, rim) in rows {
-        let (mut rims, mut body) = (String::new(), String::new());
+    let (fills, rims) = if off { ([0.12, 0.06, 0.0], [0.2, 0.16, 0.24]) } else { ([0.25, 0.12, 0.0], [0.5, 0.4, 0.32]) };
+    let rows = [(700.0, 80.0, 120.0, 130), (770.0, 65.0, 100.0, 110), (840.0, 55.0, 85.0, 95)];
+    for (i, (y, least, most, step)) in rows.into_iter().enumerate() {
+        let fill = if i == 2 && !off { mix(base, black, 0.15) } else { mix(base, white, fills[i]) };
+        let rim = mix(base, white, rims[i]);
+        let (mut edge, mut body) = (String::new(), String::new());
         for x in (-80..1700).step_by(step) {
             let (r, cy) = (least + rnd() * (most - least), y + rnd() * 24.0);
-            let _ = write!(rims, r##"<circle cx="{x}" cy="{}" r="{r}" fill="{rim}"/>"##, cy - 7.0);
+            let _ = write!(edge, r##"<circle cx="{x}" cy="{}" r="{r}" fill="{rim}"/>"##, cy - 7.0);
             let _ = write!(body, r##"<circle cx="{x}" cy="{cy}" r="{r}" fill="{fill}"/>"##);
         }
-        let _ = write!(out, r##"{rims}{body}<rect x="-120" y="{}" width="1840" height="{}" fill="{fill}"/>"##, y + 10.0, 900.0 - y);
+        let _ = write!(out, r##"{edge}{body}<rect x="-120" y="{}" width="1840" height="{}" fill="{fill}"/>"##, y + 10.0, 900.0 - y);
     }
     out += r##"<path d="M-20 30Q400 150 800 40Q1200 150 1620 30" fill="none" stroke="#0a0a2a" stroke-width="3"/>"##;
-    for (s0, [a, c, b]) in [[(-20.0, 30.0), (400.0, 150.0), (800.0, 40.0)], [(800.0, 40.0), (1200.0, 150.0), (1620.0, 30.0f32)]].iter().enumerate() {
+    let dark = mix(&s.night, white, 0.2);
+    for (half, [a, c, b]) in [[(-20.0, 30.0), (400.0, 150.0), (800.0, 40.0)], [(800.0, 40.0), (1200.0, 150.0), (1620.0, 30.0f32)]].iter().enumerate() {
         for k in 1..10 {
             let t = k as f32 / 10.0;
             let at = |a: f32, c: f32, b: f32| (1.0 - t) * (1.0 - t) * a + 2.0 * (1.0 - t) * t * c + t * t * b;
-            let (halo, color) = if (k + s0 * 2) % 2 == 1 { ("P", &s.accent) } else { ("C", &s.glow) };
+            let (halo, color) = if (k + half * 2) % 2 == 1 { ("P", &s.accent) } else { ("C", &s.glow) };
+            let (halo, color, shine) = if off { (String::new(), &dark, 0.25) } else { (format!(r##"<circle r="30" fill="url(#halo{halo})"/>"##), color, 0.8) };
             let _ = write!(
                 out,
-                r##"<g transform="translate({} {})"><circle r="30" fill="url(#halo{halo})"/><rect x="-4" y="-14" width="8" height="7" rx="2" fill="#0a0a2a"/><ellipse rx="7" ry="10" fill="{color}"/><ellipse cx="-2.5" cy="-3" rx="2" ry="3.5" fill="#fff" opacity=".8"/></g>"##,
+                r##"<g transform="translate({} {})">{halo}<rect x="-4" y="-14" width="8" height="7" rx="2" fill="#0a0a2a"/><ellipse rx="7" ry="10" fill="{color}"/><ellipse cx="-2.5" cy="-3" rx="2" ry="3.5" fill="#fff" opacity="{shine}"/></g>"##,
                 at(a.0, c.0, b.0),
                 at(a.1, c.1, b.1) + 12.0
             );
         }
     }
+    out += "</g>";
+    let colors = [s.accent.clone(), s.glow.clone(), white.into(), mix(&s.ground, white, 0.55)];
+    let mut n = 0;
+    while n < 30 {
+        let (x, y) = (2.0 + rnd() * 94.0, 10.0 + rnd() * 66.0);
+        if x > 18.0 && x < 80.0 && y > 16.0 && y < 80.0 {
+            continue; // keeps the sign clear
+        }
+        let c = &colors[n % if off { 4 } else { 3 }];
+        let line = format!(r##"stroke="{c}" stroke-linecap="round" stroke-linejoin="round""##);
+        let body = match (rnd() * 6.0) as u32 {
+            0 => format!(r##"<path d="{HEART}" fill="{c}" fill-opacity=".25" {line} stroke-width="9"/>"##),
+            1 => format!(r##"<circle cx="50" cy="50" r="36" fill="none" {line} stroke-width="10"/><circle cx="38" cy="36" r="6" fill="#fff" opacity=".6"/>"##),
+            2 => format!(r##"<circle cx="50" cy="50" r="24" fill="{c}"/><circle cx="43" cy="42" r="7" fill="#fff" opacity=".6"/>"##),
+            3 => format!(r##"<path d="M50 10v80M10 50h80" {line} stroke-width="12"/>"##),
+            4 => format!(r##"<path d="M64 8A42 42 0 1 0 92 62A34 34 0 1 1 64 8Z" fill="{c}"/>"##),
+            _ => format!(r##"<path d="M24 70a16 16 0 0 1 2-32a22 22 0 0 1 42-6a18 18 0 0 1 8 38z" fill="{c}" fill-opacity=".2" {line} stroke-width="7"/>"##),
+        };
+        let size = (1.0 + rnd() * 2.4) * w / 10_000.0;
+        let _ = write!(out, r##"<g transform="translate({} {}) rotate({}) scale({size})" opacity="{}">{body}</g>"##, x * w / 100.0, y * h / 100.0, rnd() * 40.0 - 20.0, 0.45 + rnd() * 0.55);
+        n += 1;
+    }
     out
+}
+
+/// Where the parts that move are on a full screen.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Spots {
+    /// x, y, width, height
+    pub sign: (f32, f32, f32, f32),
+    /// left, top and width of the mascot
+    pub pet: (f32, f32, f32),
+    /// what still has to run off
+    pub timer: Option<(f32, f32, f32, f32)>,
+}
+
+fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> String {
+    format!("M{} {y}h{}a{r} {r} 0 0 1 {r} {r}v{}a{r} {r} 0 0 1 -{r} {r}h{}a{r} {r} 0 0 1 -{r} -{r}v{}a{r} {r} 0 0 1 {r} -{r}z", x + r, w - 2.0 * r, h - 2.0 * r, 2.0 * r - w, 2.0 * r - h)
+}
+
+/// A full screen without what moves: a glass sign on two wires. `plan` has the next streams, as day and the rest.
+/// `measure` tells how wide a text of some size is.
+pub fn screen(s: &Screens, screen: Screen, plan: &[(String, String)], tall: bool, measure: impl Fn(&str, f32) -> f32) -> (String, Spots) {
+    let (w, h): (f32, f32) = if tall { (1080.0, 1920.0) } else { (1920.0, 1080.0) };
+    let u = w / 100.0;
+    let off = screen == Screen::Offline;
+    let (title, sub): (&[&str], &str) = match screen {
+        Screen::Starting => (&["Starting", "soon"], "get comfy, we're almost live"),
+        Screen::Brb => (&["Be right", "back"], "grabbing a drink, stay cosy"),
+        Screen::Ending => (&["Ending", "soon"], "thanks for hanging out!"),
+        _ => (&["Offline"], if plan.is_empty() { "see you next time" } else { "" }),
+    };
+    // EmoteDeck's sizes, which are hundredths of the width
+    let z = |wide: f32, high: f32| u * if tall { high } else { wide };
+    let (big, small, gap) = (z(6.6, 13.0), z(2.0, 4.0), z(1.4, 2.8));
+    let (line, round, side) = (z(0.45, 0.8), z(4.0, 7.0), z(4.4, 7.0));
+    let pet = (z(21.0, 42.0), z(19.5, 39.0));
+    let track = (screen == Screen::Ending && s.ending_minutes > 0).then_some((z(22.0, 52.0), z(2.0, 3.8), z(0.3, 0.55)));
+
+    // the planned streams, in as many rows as they need
+    let (chip, chip_gap, chip_side, chip_line) = (z(1.7, 3.4), z(1.1, 2.0), z(1.5, 2.8), z(0.25, 0.45));
+    let chip_high = chip + 2.0 * (z(0.9, 1.6) + chip_line);
+    let most = w - 2.0 * (side + line) - if tall { z(0.0, 8.0) } else { pet.0 + z(3.0, 0.0) };
+    let mut rows: Vec<(f32, Vec<(f32, f32, f32)>)> = vec![];
+    for (day, rest) in plan {
+        let day = measure(day, chip) + 0.6 * u;
+        let wide = day + measure(rest, chip) + 2.0 * (chip_side + chip_line);
+        match rows.last_mut() {
+            Some((used, row)) if *used + chip_gap + wide <= most => {
+                row.push((*used + chip_gap, wide, day));
+                *used += chip_gap + wide;
+            }
+            _ => rows.push((wide, vec![(0.0, wide, day)])),
+        }
+    }
+
+    let sizes = [
+        big * 0.98 * title.len() as f32,
+        track.map_or(0.0, |t| t.1),
+        (rows.len() as f32 * (chip_high + chip_gap) - chip_gap).max(0.0),
+        if sub.is_empty() { 0.0 } else { small * 1.2 },
+    ];
+    let words_high = sizes.iter().sum::<f32>() + gap * (sizes.iter().filter(|v| **v > 0.0).count() - 1) as f32;
+    let words = title.iter().map(|t| measure(t, big)).chain([measure(sub, small), track.map_or(0.0, |t| t.0)]).chain(rows.iter().map(|r| r.0)).fold(0.0, f32::max);
+    let (sign, pet_at, words_at) = if tall {
+        // the mascot looks over the edge
+        let (sw, sh) = (2.0 * (side + line) + words.max(pet.0), 2.0 * line + z(0.0, 6.0 + 25.0 + 4.0 + 8.0) + words_high);
+        let (x, y) = ((w - sw) / 2.0, (h - 12.0 * u - sh) / 2.0);
+        let top = y + line + 6.0 * u;
+        ((x, y, sw, sh), ((w - pet.0) / 2.0, top - 14.0 * u), (w / 2.0, top + 29.0 * u))
+    } else {
+        let (sw, sh) = (2.0 * (side + line) + words + 3.0 * u + pet.0, 2.0 * (line + 3.0 * u) + words_high.max(pet.1));
+        let (x, middle) = ((w - sw) / 2.0, (h - 5.0 * u) / 2.0);
+        ((x, middle - sh / 2.0, sw, sh), (x + sw - side - line - pet.0, middle - pet.1 / 2.0), (x + side + line, middle - words_high / 2.0))
+    };
+
+    let (edge, neon) = if off { (&s.accent, &s.glow) } else { (&s.glow, &s.accent) };
+    let (x, y, sw, sh) = sign;
+    let ring = |grow: f32| format!(r##"d="{}""##, rounded(x - grow, y - grow, sw + 2.0 * grow, sh + 2.0 * grow, round + grow));
+    let (out, inner) = (z(1.3, 2.3), z(0.45, 0.8) + z(0.9, 1.6));
+    // the shine is the first 16 % along a line of 115 degrees
+    let (iw, ih) = (sw - 2.0 * inner, sh - 2.0 * inner);
+    let shine = 0.16 * (iw * 0.906 + ih * 0.423);
+    let mut body = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700">{}
+<defs><linearGradient id="glass" x1=".4" y1="0" x2=".6" y2="1"><stop stop-color="#fff" stop-opacity=".16"/><stop offset=".42" stop-color="#fff" stop-opacity=".03"/><stop offset="1" stop-color="{night}" stop-opacity=".5"/></linearGradient>
+<linearGradient id="wire" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity=".45"/></linearGradient>
+<filter id="near" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="{}"/></filter><filter id="far" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="{}"/></filter>
+<filter id="drop" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur stdDeviation="{}"/></filter>
+<clipPath id="around"><path clip-rule="evenodd" d="M0 0H{w}V{h}H0Z{}"/></clipPath><clipPath id="pane"><path d="{}"/></clipPath></defs>
+<rect width="{w}" height="{h}" fill="{night}"/><rect width="{w}" height="{h}" fill="url(#{sky})"/>{}
+<g clip-path="url(#around)"><path d="{}" fill="#00001e" fill-opacity=".6" filter="url(#drop)"/></g>"##,
+        defs(s),
+        0.55 * u,
+        1.2 * u,
+        z(1.7, 3.0),
+        rounded(x, y, sw, sh, round),
+        rounded(x + inner, y + inner, iw, ih, round - inner),
+        backdrop(s, off, w, h),
+        rounded(x + 0.6 * u, y + z(3.2, 5.0), sw - 1.2 * u, sh - 1.2 * u, round),
+        night = s.night,
+        sky = if off { "nightG" } else { "skyG" },
+    );
+    let (wire, long) = (z(0.25, 0.45), z(30.0, 80.0));
+    for wx in [x + sw * 0.14, x + sw * 0.86 - wire] {
+        let _ = write!(body, r##"<rect x="{wx}" y="{}" width="{wire}" height="{long}" fill="url(#wire)"/>"##, y - out - long);
+    }
+    let _ = write!(
+        body,
+        r##"<path {} fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="{}"/><path {mid} fill="url(#glass)"/>
+<path clip-path="url(#pane)" d="M{px} {py}h{}L{px} {}z" fill="#fff" fill-opacity=".16"/>
+<path {mid} fill="none" stroke="{edge}" stroke-width="{}" filter="url(#near)"/><path {mid} fill="none" stroke="{edge}" stroke-width="{line}"/>"##,
+        ring(out),
+        z(0.16, 0.3),
+        shine / 0.906,
+        y + inner + shine / 0.423,
+        line * 1.6,
+        mid = ring(-line / 2.0),
+        px = x + inner,
+        py = y + inner,
+    );
+
+    let (wx, mut top) = words_at;
+    let anchor = if tall { "middle" } else { "start" };
+    let from = |wide: f32| if tall { wx - wide / 2.0 } else { wx };
+    let mut heading = String::new();
+    for t in title {
+        let _ = write!(heading, r##"<text x="{wx}" y="{}" font-size="{big}" text-anchor="{anchor}">{t}</text>"##, top + big * 0.859);
+        top += big * 0.98;
+    }
+    let _ = write!(
+        body,
+        r##"<g transform="translate(0 {})" fill="#000028" fill-opacity=".55" filter="url(#near)">{heading}</g><g fill="{neon}"><g filter="url(#far)">{heading}</g><g stroke="{neon}" stroke-width="{}" filter="url(#near)">{heading}</g></g><g fill="#fff">{heading}</g>"##,
+        0.9 * u,
+        0.3 * u,
+    );
+    top += gap;
+    let mut timer = None;
+    if let Some((tw, th, tl)) = track {
+        let left = from(tw);
+        let rect = format!(r##"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="none" stroke="{}" stroke-width="{tl}""##, left + tl / 2.0, top + tl / 2.0, tw - tl, th - tl, (th - tl) / 2.0, s.accent);
+        let _ = write!(body, r##"{rect} filter="url(#near)"/>{rect}/>"##);
+        timer = Some((left + 2.0 * tl, top + 2.0 * tl, tw - 4.0 * tl, th - 4.0 * tl));
+        top += th + gap;
+    }
+    let mut plan = plan.iter();
+    for (used, row) in &rows {
+        for ((dx, wide, day), (name, rest)) in row.iter().zip(plan.by_ref()) {
+            let left = from(*used) + dx;
+            let rect = format!(r##"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" stroke="{}" stroke-width="{chip_line}""##, left + chip_line / 2.0, top + chip_line / 2.0, wide - chip_line, chip_high - chip_line, (chip_high - chip_line) / 2.0, s.glow);
+            let (tx, ty) = (left + chip_line + chip_side, top + chip_high / 2.0 + chip * 0.369);
+            let _ = write!(
+                body,
+                r##"{rect} fill="none" filter="url(#near)"/>{rect} fill="#fff" fill-opacity=".06"/><text x="{tx}" y="{ty}" font-size="{chip}" fill="{}">{name}</text><text x="{}" y="{ty}" font-size="{chip}" fill="#fff">{rest}</text>"##,
+                s.accent,
+                tx + day,
+            );
+        }
+        top += chip_high + chip_gap;
+    }
+    if !sub.is_empty() {
+        let _ = write!(body, r##"<text x="{wx}" y="{}" font-size="{small}" text-anchor="{anchor}" fill="{}">{sub}</text>"##, top + small * 0.969, s.glow);
+    }
+    (body + "</svg>", Spots { sign, pet: (pet_at.0, pet_at.1, pet.0), timer })
+}
+
+/// What is left of the wait, as wide as the whole of it.
+pub fn drain(s: &Screens, w: f32, h: f32) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><linearGradient id="g" x2="0" y2="1"><stop stop-color="{}"/><stop offset=".55" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient><rect width="{w}" height="{h}" rx="{}" fill="url(#g)"/></svg>"##,
+        mix(&s.accent, "#ffffff", 0.6),
+        s.accent,
+        mix(&s.accent, "#000000", 0.3),
+        h / 2.0
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sign_holds_its_words_in_every_picture() {
+        let s = Screens::default();
+        let plan: Vec<(String, String)> = (0..3).map(|_| ("Wed".into(), "24 Dec, 20:00".into())).collect();
+        for screen_ in [Screen::Starting, Screen::Brb, Screen::Ending, Screen::Offline] {
+            for (tall, plan) in [(false, &plan[..]), (true, &plan[..]), (false, &[]), (true, &[])] {
+                let (svg, at) = screen(&s, screen_, plan, tall, |t, size| t.chars().count() as f32 * size * 0.55);
+                let (x, y, w, h) = at.sign;
+                let (pw, ph) = if tall { (1080.0, 1920.0) } else { (1920.0, 1080.0) };
+                assert!(x > 0.0 && y > 0.0 && x + w < pw && y + h < ph, "{screen_:?} {tall} {at:?}");
+                assert!(at.pet.0 > x && at.pet.0 + at.pet.2 < x + w && at.timer.is_some() == (screen_ == Screen::Ending));
+                assert_eq!(svg.matches("24 Dec").count(), plan.len());
+            }
+        }
+    }
 
     #[test]
     fn the_game_window_stays_under_the_bar_in_every_shape() {

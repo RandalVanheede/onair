@@ -75,6 +75,8 @@ struct State {
     before: Screen,
     changed: f64,
     svgs: HashMap<String, Arc<Pixmap>>,
+    /// the full screens and the border, wide and tall, by what made them
+    stills: HashMap<(Screen, bool), (String, Arc<Pixmap>, art::Spots)>,
     alert: Option<Showing>,
     /// the cards of the alert on screen, by what made them: measuring text is slow
     cards: HashMap<String, (String, f32, f32)>,
@@ -180,6 +182,7 @@ impl Overlay {
                 before: Screen::None,
                 changed: -100.0,
                 svgs: HashMap::new(),
+                stills: HashMap::new(),
                 alert: None,
                 cards: HashMap::new(),
             }),
@@ -322,16 +325,20 @@ impl Overlay {
         if let Some(hit) = state.svgs.get(&key) {
             return Some(hit.clone());
         }
-        let resolvers = usvg::Resolvers { font: &self.fonts, ..usvg::Resolvers::default() };
-        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers).map_err(|e| eprintln!("screen: {e}")).ok()?;
-        let mut map = Pixmap::new((w * k).ceil() as u32, (h * k).ceil() as u32)?;
-        resvg::render(&tree, Transform::from_scale(k, k), &mut map.as_mut());
-        if state.svgs.len() > 24 {
+        let map = self.render(&svg, w, h, k)?;
+        if state.svgs.len() > 48 {
             state.svgs.clear(); // old colours and names
         }
-        let map = Arc::new(map);
         state.svgs.insert(key, map.clone());
         Some(map)
+    }
+
+    fn render(&self, svg: &str, w: f32, h: f32, k: f32) -> Option<Arc<Pixmap>> {
+        let resolvers = usvg::Resolvers { font: &self.fonts, ..usvg::Resolvers::default() };
+        let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers).map_err(|e| eprintln!("screen: {e}")).ok()?;
+        let mut map = Pixmap::new((w * k).ceil() as u32, (h * k).ceil() as u32)?;
+        resvg::render(&tree, Transform::from_scale(k, k), &mut map.as_mut());
+        Some(Arc::new(map))
     }
 
     /// A picture or text from a scene, as big as fits in the middle of its box.
@@ -383,13 +390,35 @@ impl Overlay {
         Some((left, top, high((x + gw) * kx, w) - left, high((y + gh) * ky, h) - top))
     }
 
-    /// A full screen without the parts that move.
-    fn still(&self, state: &mut State, settings: &Settings, screen: Screen, c: &Canvas) -> Option<Arc<Pixmap>> {
-        let look = &settings.screens;
-        if screen == Screen::Border {
-            return self.svg(state, art::border(look, settings.border_shape(c.tall()), c.tall()), c.w, c.h, c.k);
+    /// A full screen without the parts that move, and where those go. Made once, until something about it changes.
+    fn still(&self, state: &mut State, settings: &Settings, screen: Screen, c: &Canvas) -> Option<(Arc<Pixmap>, art::Spots)> {
+        let (look, tall) = (&settings.screens, c.tall());
+        let plan: Vec<(String, String)> = match screen {
+            Screen::Offline => upcoming(&look.schedule, chrono::Local::now().naive_local()).iter().take(3).map(|t| (t.format("%a").to_string(), t.format("%-d %b, %H:%M").to_string())).collect(),
+            _ => vec![],
+        };
+        let shape = if screen == Screen::Border { settings.border_shape(tall) } else { "" };
+        let mut made_of = look.clone();
+        if screen != Screen::Border {
+            // only the border shows these, and a new follower should not redraw the rest
+            [&mut made_of.follow, &mut made_of.sub, &mut made_of.cheer, &mut made_of.donation].into_iter().for_each(String::clear);
         }
-        self.svg(state, full_screen(look, screen, chrono::Local::now().naive_local(), c.tall()), c.w, c.h, c.k)
+        let key = format!("{} {shape} {plan:?} {made_of:?}", c.k);
+        if let Some((_, pic, at)) = state.stills.get(&(screen, tall)).filter(|s| s.0 == key) {
+            return Some((pic.clone(), *at));
+        }
+        let (svg, at) = match screen {
+            Screen::Border => (art::border(look, shape, tall), art::Spots::default()),
+            _ => art::screen(look, screen, &plan, tall, |text, size| if text.is_empty() { 0.0 } else { self.text_width(text, size) }),
+        };
+        let begun = std::time::Instant::now();
+        let pic = self.render(&svg, c.w, c.h, c.k)?;
+        // the second picture, wide or tall, is made in the first step of the move: that should not eat the move
+        state.changed += begun.elapsed().as_secs_f64();
+        let needed = [screen, state.screen, state.before];
+        state.stills.retain(|k, _| needed.contains(&k.0)); // they are big
+        state.stills.insert((screen, tall), (key, pic.clone(), at));
+        Some((pic, at))
     }
 
     /// Returns the backdrop when a screen covers the whole picture; it is not drawn on the canvas then.
@@ -398,16 +427,16 @@ impl Overlay {
         let t = (now - state.changed) as f32 / look.transition;
         if t >= 1.0 {
             let still = if state.screen == Screen::None { None } else { self.still(state, settings, state.screen, c) };
-            self.one_screen(c, state, settings, state.screen, 0.0, now, still.is_none());
-            return still;
+            self.one_screen(c, state, settings, state.screen, 0.0, now, still.clone());
+            return still.map(|s| s.0);
         }
         // The new screen comes down from above and pushes the old one out; the character rides on the seam
         let own = (!look.character.is_empty()).then(|| self.cache.get(&self.store.media(&look.character))).flatten();
         let size = 360.0;
         let seam = -size / 2.0 + (c.h + size) * ease(t.max(0.0));
         let (new, old) = (state.screen, state.before);
-        self.one_screen(c, state, settings, old, seam.max(0.0), now, true);
-        self.one_screen(c, state, settings, new, seam.min(c.h) - c.h, now, true);
+        self.one_screen(c, state, settings, old, seam.max(0.0), now, None);
+        self.one_screen(c, state, settings, new, seam.min(c.h) - c.h, now, None);
         let pic = match &own {
             Some(sprite) => Some(sprite.at((now - state.changed) as f32).clone()),
             None => self.svg(state, mascot(look), 300.0, 300.0, c.k).map(|p| (*p).clone()),
@@ -424,7 +453,9 @@ impl Overlay {
         None
     }
 
-    fn one_screen(&self, c: &mut Canvas, state: &mut State, settings: &Settings, screen: Screen, dy: f32, now: f64, backdrop: bool) {
+    /// `behind`: what lies behind the canvas already. Without it this draws the backdrop too.
+    #[allow(clippy::too_many_arguments)]
+    fn one_screen(&self, c: &mut Canvas, state: &mut State, settings: &Settings, screen: Screen, dy: f32, now: f64, behind: Option<(Arc<Pixmap>, art::Spots)>) {
         let look = &settings.screens;
         let back = |k: f32| Transform::from_scale(1.0 / k, 1.0 / k);
         if screen == Screen::None {
@@ -439,8 +470,9 @@ impl Overlay {
             }
             return;
         }
+        let backdrop = behind.is_none();
+        let Some((p, at)) = behind.or_else(|| self.still(state, settings, screen, c)) else { return };
         if backdrop {
-            let Some(p) = self.still(state, settings, screen, c) else { return };
             // 848x480 is a little taller than 16:9; without the stretch the game shows below the screen
             let tall = c.map.height() as f32 / c.k / p.height() as f32;
             c.picture(&p, Transform::from_scale(1.0 / c.k, tall).post_translate(0.0, dy), 1.0);
@@ -448,14 +480,13 @@ impl Overlay {
         if screen == Screen::Border {
             return;
         }
-        let at = places(c.tall());
         // twinkling stars
         let star = star_path();
         for i in 0..14 {
             let f = i as f32;
             let (x, y) = ((f * 397.0 + 130.0) % c.w, (f * 211.0 * c.h / 1080.0 + 70.0) % (c.h * 0.95));
             let (left, top, w, h) = at.sign;
-            if (left + 60.0..left + w - 60.0).contains(&x) && (top - 50.0..top + h + 140.0).contains(&y) {
+            if (left - 50.0..left + w + 50.0).contains(&x) && (top.min(at.pet.1) - 50.0..top + h + 50.0).contains(&y) {
                 continue; // behind the sign
             }
             let glow = ((now as f32 * (1.2 + f * 0.13) + f).sin() + 1.0) / 2.0;
@@ -464,14 +495,30 @@ impl Overlay {
             color.set_alpha(0.35 + 0.65 * glow);
             c.path(&star, color, None, Transform::from_translate(x, y + dy).pre_rotate(glow * 25.0).pre_scale(size, size));
         }
-        if let Some(m) = self.svg(state, mascot(look), 300.0, 300.0, c.k) {
-            let bob = (now as f32 * TAU / 3.0).sin() * 12.0;
-            c.picture(&m, back(c.k).post_translate(at.pet.0, at.pet.1 + bob + dy), 1.0);
+        // the mascot, in its own 140 by 130
+        let (px, py, wide) = at.pet;
+        let (time, scale, high) = (now as f32, wide / 140.0, wide * 130.0 / 140.0);
+        let bob = ((time * TAU / if screen == Screen::Offline { 5.0 } else { 3.0 }).cos() - 1.0) * 0.0055 * c.w;
+        let mut piece = |c: &mut Canvas, body: String, moved: Transform, opacity: f32| {
+            let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{wide}' height='{high}' font-family='sans-serif' font-weight='700'>{}<g transform='scale({scale})'>{body}</g></svg>", art::defs(look));
+            if let Some(p) = self.svg(state, svg, wide, high, c.k) {
+                let t = Transform::from_scale(1.0 / (c.k * scale), 1.0 / (c.k * scale)).post_concat(moved).post_scale(scale, scale);
+                c.picture(&p, t.post_translate(px, py + bob + dy), opacity);
+            }
+        };
+        if screen == Screen::Ending {
+            let turn = ((time * TAU / 2.4).cos() - 1.0) * 19.0;
+            piece(c, art::arm(&look.glow), Transform::from_rotate_at(turn, 110.0, 76.0), 1.0);
         }
-        if screen == Screen::Ending && look.ending_minutes > 0 {
+        piece(c, art::mascot(look, screen, (0.935..0.965).contains(&(now / 4.0).fract())), Transform::identity(), 1.0);
+        for (i, body) in art::rising(look, screen).into_iter().flatten().enumerate() {
+            let t = (now / 3.0 + i as f64 * 0.5).fract() as f32;
+            piece(c, body, Transform::from_translate(8.0 * t, -28.0 * t), (t / 0.3).min((1.0 - t) / 0.7));
+        }
+        if let Some((x, y, w, h)) = at.timer {
             let left = 1.0 - ((now - state.changed) as f32 / (look.ending_minutes as f32 * 60.0)).clamp(0.0, 1.0);
-            if let Some(r) = Rect::from_xywh(at.timer.0 + 10.0, at.timer.1 + 10.0, (780.0 * left).max(1.0), 24.0) {
-                c.path(&PathBuilder::from_rect(r), hex(&look.accent), None, Transform::from_translate(0.0, dy));
+            if let Some(p) = self.svg(state, art::drain(look, w, h), w, h, c.k).filter(|_| left > 0.0) {
+                c.picture(&p, back(c.k).post_scale(left, 1.0).post_translate(x, y + dy), 1.0);
             }
         }
     }
@@ -969,82 +1016,7 @@ pub fn escape(text: &str) -> String {
 }
 
 fn mascot(s: &Screens) -> String {
-    format!("<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'>{}<g transform='translate(0 10) scale(2.142)'>{}</g></svg>", art::defs(s), art::mascot(s))
-}
-
-/// Where things are on a full screen.
-struct Places {
-    /// x, y, width, height
-    sign: (f32, f32, f32, f32),
-    pet: (f32, f32),
-    title: (f32, f32),
-    anchor: &'static str,
-    timer: (f32, f32),
-    /// the first planned stream, and from there to the next
-    plan: (f32, f32),
-    step: (f32, f32),
-}
-
-fn places(tall: bool) -> Places {
-    if tall {
-        Places { sign: (60.0, 800.0, 960.0, 330.0), pet: (390.0, 470.0), title: (540.0, 970.0), anchor: "middle", timer: (140.0, 1148.0), plan: (360.0, 1160.0), step: (0.0, 96.0) }
-    } else {
-        Places { sign: (340.0, 330.0, 1240.0, 330.0), pet: (380.0, 390.0), title: (720.0, 500.0), anchor: "start", timer: (720.0, 678.0), plan: (400.0, 690.0), step: (380.0, 0.0) }
-    }
-}
-
-fn full_screen(s: &Screens, screen: Screen, now: chrono::NaiveDateTime, tall: bool) -> String {
-    let at = places(tall);
-    let (title, sub) = match screen {
-        Screen::Starting => ("Starting soon", "Grab a drink, we are almost live"),
-        Screen::Brb => ("Be right back", "Short break, don't go away"),
-        Screen::Ending => ("Ending soon", "Thanks for watching"),
-        _ => ("Offline", "See you next time"),
-    };
-    let base = if screen == Screen::Offline { &s.night } else { &s.ground };
-    let mut chips = String::new();
-    if matches!(screen, Screen::Ending | Screen::Offline) {
-        let top = at.plan.1 + if screen == Screen::Ending { 70.0 } else { 0.0 };
-        for (i, when) in upcoming(&s.schedule, now).iter().take(3).enumerate() {
-            let (x, y) = (at.plan.0 + i as f32 * at.step.0, top + i as f32 * at.step.1);
-            chips += &format!(
-                r##"<rect x="{x}" y="{y}" width="360" height="76" rx="38" fill="#fff" fill-opacity=".1" stroke="{}" stroke-width="4"/><text x="{}" y="{}" font-size="34" text-anchor="middle">{}</text>"##,
-                s.glow,
-                x + 180.0,
-                y + 50.0,
-                when.format("%a %-d %b, %H:%M")
-            );
-        }
-    }
-    let timer = if screen == Screen::Ending && s.ending_minutes > 0 {
-        format!(r##"<rect x="{}" y="{}" width="800" height="44" rx="22" fill="none" stroke="{}" stroke-width="5"/>"##, at.timer.0, at.timer.1, s.accent)
-    } else {
-        String::new()
-    };
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700" fill="#fff">
-<defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="{base}" stop-opacity=".8"/><stop offset=".55" stop-color="{base}"/><stop offset="1" stop-color="{night}"/></linearGradient>
-<filter id="f" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="14"/></filter></defs>
-<rect width="{w}" height="{h}" fill="{night}"/><rect width="{w}" height="{h}" fill="url(#g)"/>
-<rect x="{sx}" y="{sy}" width="{sw}" height="{sh}" rx="70" fill="none" stroke="{glow}" stroke-width="16" filter="url(#f)"/>
-<rect x="{sx}" y="{sy}" width="{sw}" height="{sh}" rx="70" fill="{night}" fill-opacity=".45" stroke="{glow}" stroke-width="8"/>
-<g text-anchor="{anchor}"><text x="{x}" y="{y}" font-size="112" fill="{accent}" filter="url(#f)">{title}</text>
-<text x="{x}" y="{y}" font-size="112">{title}</text>
-<text x="{x}" y="{below}" font-size="40" fill="{glow}">{sub}</text></g>{timer}{chips}</svg>"##,
-        w = if tall { 1080 } else { 1920 },
-        h = if tall { 1920 } else { 1080 },
-        sx = at.sign.0,
-        sy = at.sign.1,
-        sw = at.sign.2,
-        sh = at.sign.3,
-        x = at.title.0,
-        y = at.title.1,
-        below = at.title.1 + 80.0,
-        anchor = at.anchor,
-        night = s.night,
-        glow = s.glow,
-        accent = s.accent
-    )
+    format!("<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'>{}<g transform='translate(0 10) scale(2.142)'>{}</g></svg>", art::defs(s), art::mascot(s, Screen::Starting, false))
 }
 
 /// Planned streams after `now`, soonest first.
@@ -1134,6 +1106,20 @@ mod tests {
         assert!(twice > amp && o.state.lock().unwrap().amp == twice, "a second picture does not speed the avatar up");
         o.store.change(|s| (s.vertical.avatar, s.vertical.emotes, s.vertical.bar) = (false, false, false)).unwrap();
         assert_eq!(draw(1.1), [3, 0]);
+    }
+
+    #[test]
+    fn the_screen_that_leaves_is_kept_until_it_is_gone() {
+        let (o, _) = overlay();
+        let draw = |now| [(960, 540), (540, 960)].map(|(w, h)| o.draw(&mut Pixmap::new(w, h).unwrap(), now, 0.0));
+        let all = [Screen::Starting, Screen::Brb, Screen::Ending, Screen::Offline, Screen::Border];
+        for (i, s) in all.into_iter().enumerate() {
+            o.show_screen(s, 100.0 * i as f64);
+            draw(100.0 * i as f64);
+            let kept: Vec<_> = o.state.lock().unwrap().stills.keys().copied().collect();
+            assert!([false, true].iter().all(|t| kept.contains(&(s, *t)) && (i == 0 || kept.contains(&(all[i - 1], *t)))) && kept.len() <= 6, "{s:?}: {kept:?}");
+            draw(100.0 * i as f64 + 50.0);
+        }
     }
 
     #[test]
