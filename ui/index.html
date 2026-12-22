@@ -100,6 +100,7 @@ dialog::backdrop { background: #000a; }
 .others { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; } .others button { border-radius: 6px; padding: 16px; min-height: 104px; text-align: left; display: grid; gap: 4px; align-content: start; } .others b { font-size: 18px; font-weight: 600; }
 .warn { color: var(--go); }
 /* the scene editor: boxes over the preview */
+#view.tall { aspect-ratio: 9/16; height: min(calc(100vh - 170px), 860px); min-height: 380px; margin: 0 auto; }
 #boxes { position: absolute; inset: 0; z-index: 2; }
 #boxes > div { position: absolute; border: 1px dashed #fff9; cursor: move; touch-action: none; }
 #boxes > div[aria-current=true] { border: 2px solid var(--go); z-index: 1; }
@@ -118,7 +119,7 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
 <header>
   <h1>Onair</h1>
   <nav id="tabs" aria-label="Pages" hidden>
-    <button data-tab="stream">Stream</button><button data-tab="scenes" id="scenesTab">Scenes</button><button data-tab="sound" id="soundTab">Sound</button><button data-tab="emotes">Emotes</button>
+    <button data-tab="stream">Stream</button><button data-tab="scenes" id="scenesTab">Scenes</button><button data-tab="vertical" id="verticalTab">Vertical</button><button data-tab="sound" id="soundTab">Sound</button><button data-tab="emotes">Emotes</button>
     <button data-tab="avatar">Avatar</button><button data-tab="alerts">Alerts</button><button data-tab="screens">Screens</button><button data-tab="more">More</button>
   </nav>
   <div id="status" role="status"></div>
@@ -175,16 +176,30 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
       <div class="row"><span id="tipStatus" role="status"></span><button id="tipForget">Forget token</button></div></div></div>
   </div></section>
 
-  <section data-page="scenes" hidden>
-    <div class="row" id="sceneTabs"></div>
+  <section data-page="scenes vertical" hidden>
+    <div class="row" id="sceneTabs" data-only="scenes"></div>
     <div class="split">
       <div id="sceneStage"></div>
       <div>
-        <div class="card"><h2>In this scene</h2><div id="items"></div>
+        <div class="card"><h2 id="itemsTitle"></h2><div id="items"></div>
           <div class="field"><label for="addItem">Add something</label><select id="addItem"></select></div>
-          <small class="dim">The top of the list lies in front. Your avatar, emotes and stream screens always lie over the scene.</small></div>
+          <small class="dim">The top of the list lies in front. Your avatar, emotes and stream screens always lie over it.</small></div>
         <div class="card" id="itemCard" hidden></div>
-        <div class="card"><div class="field"><label for="sceneName">Name of this scene</label><input id="sceneName" maxlength="40"></div><button id="dropScene">Delete this scene</button></div>
+        <div class="card" data-only="vertical"><h2>Start over from</h2><div class="row" id="layouts" style="margin-bottom: 12px"></div>
+          <small class="dim">Then drag things where you want them. This picture stays the same when you switch scenes; screens like Be right back cover it too.</small></div>
+        <div class="card" data-only="vertical"><h2>Also in it</h2>
+          <label class="check"><input type="checkbox" data-set="vertical.avatar"> Avatar</label>
+          <label class="check"><input type="checkbox" data-set="vertical.emotes"> Emotes</label>
+          <label class="check"><input type="checkbox" data-set="vertical.alerts"> Alerts</label>
+          <label class="check" style="margin: 0"><input type="checkbox" data-set="vertical.bar"> Bar with the newest follower</label></div>
+        <div class="card" data-only="vertical"><h2>Where it goes</h2>
+          <label class="check"><input type="checkbox" data-set="vertical.record"> Its own file when I record</label>
+          <label class="check"><input type="checkbox" data-set="vertical.live"> Live on another site when I go live</label>
+          <div id="tallSite"><div class="field"><label for="tallWhere">Site</label><select id="tallWhere" data-set="vertical.site"><option value="youtube">YouTube</option><option value="other">Another site (TikTok, Instagram…)</option></select></div>
+          <div class="field" id="tallServerBox"><label for="tallServer">Server address</label><input id="tallServer" data-set="vertical.server" placeholder="rtmps://…" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label for="tallKey">Stream key</label><input id="tallKey" type="password" autocomplete="off"></div>
+          <small class="dim" id="tallHelp"></small></div></div>
+        <div class="card" data-only="scenes"><div class="field"><label for="sceneName">Name of this scene</label><input id="sceneName" maxlength="40"></div><button id="dropScene">Delete this scene</button></div>
       </div>
     </div>
   </section>
@@ -283,6 +298,8 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
     <div class="card"><h2>Advanced</h2>
       <label class="check"><input type="checkbox" data-set="advanced"> Build my own scenes</label>
       <small class="dim">Place any cameras, windows, pictures and text yourself, and switch between scenes. Switching this off brings back the simple layout and keeps your scenes.</small>
+      <label class="check" style="margin-top: 14px"><input type="checkbox" data-set="vertical.on"> Make a vertical picture too</label>
+      <small class="dim">For phones: a second picture with its own layout, to record or to stream to another site at the same time. It costs this computer extra work. Switching this off ends it and keeps your layout.</small>
       <label class="check" style="margin-top: 14px"><input type="checkbox" data-set="mixing"> Mix the sound myself</label>
       <small class="dim">Extra microphones, a mute and filters for every sound, and separate tracks in recordings. Switching this off also switches those off.</small></div>
     <div class="card"><h2>Recordings</h2><p style="margin: 0">Saved in <span id="recordDir" style="user-select: all; overflow-wrap: anywhere"></span></p></div>
@@ -474,7 +491,7 @@ async function firstChoice(mode) {
 }
 for (const [id, name] of Object.entries(SCREENS)) $("screenButtons").append(h("button", { "data-screen": id, onclick: act(() => call("/screen/" + id)) }, name));
 for (const e of all(".places")) fill(e, Object.entries(PLACES));
-for (const b of all("[data-tab]")) b.onclick = () => { tab = b.dataset.tab; choosing = false; show(); };
+for (const b of all("[data-tab]")) b.onclick = () => { tab = b.dataset.tab; choosing = false; chosen = null; show(); };
 
 function fill(select, options) {
   const key = JSON.stringify(options);
@@ -562,14 +579,15 @@ async function refresh() {
 }
 function meter(id, v) { const e = $(id); e.style.width = v + "%"; e.classList.toggle("hot", v > 95); }
 /** Fetches the preview one whole picture at a time; a request that hangs is dropped and tried again. */
-let looking = false, seen = 0, lookers = 0;
+let looking = "", seen = 0, lookers = 0;
+const active = (x) => !["off", "failed"].includes(x.phase);
 async function look() {
   seen = 0; // the newest picture at once, also when nothing moves
-  const me = ++lookers, view = $("live"), pen = view.getContext("2d");
+  const me = ++lookers, tall = looking === "tall", view = $("live"), pen = view.getContext("2d");
   while (looking && me === lookers) {
     const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 3000);
     try {
-      const r = await fetch("/preview?n=" + seen, { headers: { "x-key": KEY }, signal: stop.signal });
+      const r = await fetch(`/preview?n=${seen}&tall=${tall}`, { headers: { "x-key": KEY }, signal: stop.signal });
       if (!r.ok) throw r;
       if (r.status === 200) {
         const pic = await createImageBitmap(await r.blob());
@@ -586,28 +604,29 @@ async function look() {
 }
 function show() {
   if (!S) return;
-  const s = S.settings, welcome = !s.mode || choosing, live = S.stream.phase;
+  const s = S.settings, welcome = !s.mode || choosing, main = !active(S.stream) && active(S.tall.stream) ? S.tall.stream : S.stream, live = main.phase;
   $("welcome").hidden = !welcome; $("tabs").hidden = !s.mode;
-  for (const p of all("[data-page]")) p.hidden = welcome || p.dataset.page !== tab;
+  for (const p of all("[data-page]")) p.hidden = welcome || !p.dataset.page.split(" ").includes(tab);
+  for (const e of all("[data-only]")) e.hidden = e.dataset.only !== tab;
   for (const b of all("[data-tab]")) b.dataset.tab === tab && !welcome ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   if (welcome) picker(); else if (seenShots.size || $("windows").dataset.key) { seenShots.clear(); delete $("windows").dataset.key; } // fresh pictures next time
   $("who").textContent = S.twitch.name ? `${S.twitch.name}: log out` : "Log in with Twitch";
   for (const b of all("[data-sound]")) { const k = b.dataset.sound, has = !!s.alerts.kinds[k].sound, row = b.parentElement; b.textContent = has ? "Change sound" : "Add sound"; row.querySelector("[data-nosound]").hidden = row.querySelector("[type=range]").hidden = !has; }
-  $("scenesTab").hidden = !s.advanced; $("soundTab").hidden = !s.mixing; if ((tab === "scenes" && !s.advanced) || (tab === "sound" && !s.mixing)) tab = "stream";
+  $("verticalTab").hidden = !s.vertical.on; if (tab === "vertical" && !s.vertical.on) tab = "stream"; $("scenesTab").hidden = !s.advanced; $("soundTab").hidden = !s.mixing; if ((tab === "scenes" && !s.advanced) || (tab === "sound" && !s.mixing)) tab = "stream";
   for (const e of all("[data-mode]")) e.hidden = !e.dataset.mode.split(" ").includes(s.mode);
   for (const e of all("[data-set]")) if (e !== document.activeElement || e.type === "checkbox") put(e, get(e.dataset.set));
 
   // Preview only while it can be seen
-  const want = !welcome && (tab === "stream" || tab === "scenes") && !document.hidden;
-  const home = tab === "scenes" ? $("sceneStage") : document.querySelector(".stage");
+  const want = !welcome && ["stream", "scenes", "vertical"].includes(tab) && !document.hidden ? tab === "vertical" ? "tall" : "wide" : "";
+  const home = tab === "scenes" || tab === "vertical" ? $("sceneStage") : document.querySelector(".stage");
   if ($("view").parentElement !== home) home.prepend($("view"));
-  if (want && !looking) { looking = true; look(); }
-  $("boxes").hidden = tab !== "scenes";
-  if (!want) { looking = false; $("live").hidden = true; }
+  $("view").classList.toggle("tall", want === "tall");
+  $("boxes").hidden = tab !== "scenes" && tab !== "vertical";
+  if (want !== looking) { looking = want; $("live").hidden = true; if (want) look(); }
 
-  const on = live !== "off" && live !== "failed", t = S.stream.seconds, two = (n) => String(n).padStart(2, "0");
+  const on = live !== "off" && live !== "failed", t = main.seconds, two = (n) => String(n).padStart(2, "0");
   document.body.classList.toggle("on", on); document.body.classList.toggle("live", on && live !== "connecting" && !S.testing); // reconnecting stays red: viewers can be back any second
-  $("go").disabled = $("test").disabled = !S.ready; $("before").hidden = on; $("end").hidden = !on;   const rec = !["off", "failed"].includes(S.record.phase), clockOf = (n) => `${Math.floor(n / 3600)}:${two(Math.floor(n / 60) % 60)}:${two(n % 60)}`;
+  $("go").disabled = $("test").disabled = !S.ready; $("before").hidden = on; $("end").hidden = !on;   const rec = active(S.record) || active(S.tall.record), clockOf = (n) => `${Math.floor(n / 3600)}:${two(Math.floor(n / 60) % 60)}:${two(n % 60)}`;
   $("who").hidden = on || rec; $("rec").hidden = !s.mode; $("rec").disabled = !S.ready; $("rec").setAttribute("aria-pressed", rec); $("rec").textContent = rec ? "Stop recording" : "Record";
   $("test").hidden = s.site !== "twitch";
   if ($("site") !== document.activeElement) $("site").value = s.site;
@@ -615,12 +634,14 @@ function show() {
   $("streamKey").placeholder = S.has_key ? "Saved. Paste a new one to replace it." : "Paste it here";
   $("siteHelp").textContent = { twitch: "Nothing to set up: just log in.", youtube: "Copy the stream key from YouTube Studio: Create, Go live, Stream.", other: "Your site shows both where you set up a stream. Anyone with the key can stream as you." }[s.site];
   $("tipToken").placeholder = S.tips ? "Saved. Paste a new one to replace it." : "Paste it here"; if ($("tipStatus").textContent !== S.tips) $("tipStatus").textContent = S.tips; $("tipForget").hidden = !S.tips;
+  $("tallSite").hidden = !s.vertical.live; $("tallServerBox").hidden = s.vertical.site !== "other"; $("tallKey").placeholder = S.tall.has_key ? "Saved. Paste a new one to replace it." : "Paste it here";
+  $("tallHelp").textContent = s.vertical.site === "youtube" ? "In YouTube Studio, make a stream with a key of its own. Not the key you already use under More." : "Your site shows both where you set up a stream. Anyone with the key can stream as you.";
   $("recordDir").textContent = S.record_dir;
   // what you need while streaming comes first, the setup moves to the bottom
   if (on !== ($("words").parentElement.className === "main")) on ? document.querySelector(".stream > .main").append($("words")) : $("before").before($("words")); $("quick").hidden = !on; $("keysBox").hidden = !on;
   $("end").textContent = S.testing ? "Stop test" : "End stream";
-  const clock = clockOf(t) + (rec ? ", recording" : "");
-  const [head, rest] = !on && rec ? ["Recording", clockOf(S.record.seconds) + ", nobody can see you"] : !on ? ["", !S.ready ? "Checking what this computer can do…" : s.mode ? "Nobody can see you" : ""]
+  const clock = clockOf(t) + (main !== S.stream ? ", vertical only" : S.tall.stream.phase === "live" ? ", vertical too" : "") + (rec ? ", recording" : "");
+  const [head, rest] = !on && rec ? ["Recording", clockOf(Math.max(S.record.seconds, S.tall.record.seconds)) + ", nobody can see you"] : !on ? ["", !S.ready ? "Checking what this computer can do…" : s.mode ? "Nobody can see you" : ""]
     : live === "live" ? [S.testing ? "Test stream" : "You are live", S.testing ? clock + ", nobody can see it" : clock]
     : [live === "connecting" ? "Connecting…" : "Reconnecting…", ""];
   const sk = head + "|" + rest;
@@ -640,7 +661,8 @@ function show() {
   const missing = { game: s.screen ? "" : "Click “nothing yet” and choose your game.", console: s.card ? "" : "Plug in your capture card, then click “nothing yet”.", me: s.camera ? "" : "Click “nothing yet” and choose your camera.", phone: "" }[s.mode];
   $("empty").textContent = missing || "";
   const now = [...S.advice.filter((m) => !(on && m === unheard && tab === "stream")).map((m) => [m, ""]), ...S.health.map((p) => [p.message, p.ok ? "" : "bad"]), 
-    ...(live === "failed" ? [[S.stream.message, "bad"]] : []), ...(S.record.phase === "failed" ? [[S.record.message, "bad"]] : []), ...(S.twitch.problem ? [[S.twitch.problem, "bad"]] : []), ...(S.keys_problem ? [[S.keys_problem, "bad"]] : [])];
+    ...(S.stream.phase === "failed" ? [[S.stream.message, "bad"]] : []),
+    ...["stream", "record"].filter((k) => S.tall[k].phase === "failed").map((k) => [`Vertical ${k === "stream" ? "stream" : "recording"}: ${S.tall[k].message}`, "bad"]), ...(S.record.phase === "failed" ? [[S.record.message, "bad"]] : []), ...(S.twitch.problem ? [[S.twitch.problem, "bad"]] : []), ...(S.keys_problem ? [[S.keys_problem, "bad"]] : [])];
   // kept a few seconds, so a notice that comes and goes doesn't flicker
   for (const [m, c] of now) held.set(m, [c, Date.now()]);
   for (const [m, [, seen]] of held) if (Date.now() - seen > 4000) held.delete(m);
@@ -763,16 +785,19 @@ addEventListener("keydown", (e) => {
 
 // ---- scenes
 let chosen = null, dragging = false, sureScene = false;
-const sceneNow = () => S.settings.scenes.find((c) => c.id === S.settings.scene);
+/** The vertical picture is edited like a scene, but its videos may have any shape. */
+const upright = () => tab === "vertical", freely = (i) => upright() && isVideo(i);
+const sceneNow = () => upright() ? { id: "vertical", items: S.settings.vertical.items } : S.settings.scenes.find((c) => c.id === S.settings.scene);
 let editing = Promise.resolve();
 /** One change at a time, each on the newest scenes: a save replaces them all, so an old copy would undo the change before it. */
 const inTurn = (f) => (editing = editing.catch(() => {}).then(async () => { await refresh(); return f(structuredClone(S.settings.scenes)); }));
-const editScene = (f) => { const id = S.settings.scene; return inTurn((list) => { const c = list.find((x) => x.id === id); if (!c) return; f(c, list); return call("/settings", "POST", { scenes: list }); }); };
+const editScene = (f) => { if (upright()) return inTurn(() => { const c = { items: structuredClone(S.settings.vertical.items) }; f(c); return call("/settings", "POST", { vertical: { items: c.items } }); }); const id = S.settings.scene; return inTurn((list) => { const c = list.find((x) => x.id === id); if (!c) return; f(c, list); return call("/settings", "POST", { scenes: list }); }); };
 const editItem = (id, f) => editScene((c) => { const i = c.items.find((x) => x.id === id); if (i) f(i); });
 const isVideo = (i) => ["main", "camera", "screen"].includes(i.source.kind);
-function itemName({ source: o }) {
+function itemName({ source: o, blur }) {
+  if (blur && upright()) return itemName({ source: o }) + ", blurred";
   if (o.kind === "main") return "Main picture";
-  if (o.kind === "camera") return o.name;
+  if (o.kind === "camera") return o.name || "Your camera" + (S.settings.advanced || S.settings.camera_on || S.settings.mode === "me" ? "" : " (off)");
   if (o.kind === "screen") return o.pick.startsWith("portal") ? "Picked window" : choices.screens.find((c) => c.id === o.pick)?.name || o.pick.replace(/^window:/, "");
   return o.kind === "text" ? o.text.trim() || "Text" : "Picture";
 }
@@ -790,7 +815,8 @@ function scenes() {
     tiles.querySelector("[data-screen=none]").hidden = list.length > 0;
   }
   for (const b of tiles.children) b.setAttribute("aria-pressed", b.dataset.scene ? S.screen === "none" && b.dataset.scene === s.scene : b.dataset.screen === S.screen);
-  if (!s.advanced) return;
+  if (!s.advanced && !upright()) return;
+  $("itemsTitle").textContent = upright() ? "In the vertical picture" : "In this scene";
   const pickScene = (c) => h("button", { "aria-pressed": c.id === s.scene, onclick: act(() => { chosen = null; return call("/settings", "POST", { scene: c.id }); }) }, c.name);
   const names = JSON.stringify([s.scene, s.scenes.map((c) => [c.id, c.name])]);
   if ($("sceneTabs").dataset.key !== names) {
@@ -800,14 +826,14 @@ function scenes() {
       chosen = null; return inTurn((list) => call("/settings", "POST", { scenes: [...list, { id, name: "Scene " + (list.length + 1), items: [{ source: { kind: "main" } }] }], scene: id })); }) }, "+ New scene"));
   }
   const c = sceneNow();
-  if (!c || dragging || tab !== "scenes") return;
+  if (!c || dragging || (tab !== "scenes" && !upright())) return;
   if (!c.items.some((i) => i.id === chosen)) chosen = null;
   $("dropScene").disabled = s.scenes.length < 2; $("dropScene").textContent = sureScene ? "Click again to delete" : "Delete this scene";
   if ($("sceneName") !== document.activeElement) $("sceneName").value = c.name;
   const wayland = choices.screens.some((x) => x.id === "portal");
-  fill($("addItem"), [["", "Choose…"], ["main", "Main picture"], ["picture", "Picture…"], ["text", "Text"], ...choices.cameras.map((x) => ["camera:" + x.name, "Camera: " + x.name]),
+  fill($("addItem"), [["", "Choose…"], ["main", "Main picture"], ...(upright() ? [["yours", "Your camera"]] : []), ["picture", "Picture…"], ["text", "Text"], ...choices.cameras.map((x) => ["camera:" + x.name, "Camera: " + x.name]),
     ...(wayland ? [["portal", "Window or screen…"]] : choices.screens.map((x) => ["screen:" + x.id, "Window: " + x.name]))]);
-  const key = JSON.stringify([c, chosen, choices.screens]);
+  const key = JSON.stringify([c, chosen, choices.screens, s.camera_on, s.advanced, s.mode]);
   if ($("items").dataset.key === key) return;
   // typing in a field must not be cut off by a redraw
   if ($("itemCard").contains(document.activeElement) && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName) && $("itemCard").dataset.id === chosen) return;
@@ -838,13 +864,14 @@ function drag(ev, box, item) {
   if (ev.button) return;
   ev.preventDefault(); document.activeElement?.blur(); // saves what was typed
   const grow = ev.target.tagName === "I", area = $("boxes").getBoundingClientRect(), i = { ...item }, from = { x: ev.clientX, y: ev.clientY };
-  let moved = false;
+  let moved = false; const free = freely(item);
   dragging = true; box.setPointerCapture(ev.pointerId);
   box.onpointermove = (e) => {
     const dx = (e.clientX - from.x) / area.width, dy = (e.clientY - from.y) / area.height;
     if (!moved && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 4) return;
     moved = true;
-    if (grow) { Object.assign(i, { w: item.w, h: item.h }); resize(i, item.w + Math.max(dx, dy * item.w / item.h)); }
+    if (grow && free) { i.w = within(item.w + dx, .05, 1 - i.x); i.h = within(item.h + dy, .02, 1 - i.y); }
+    else if (grow) { Object.assign(i, { w: item.w, h: item.h }); resize(i, item.w + Math.max(dx, dy * item.w / item.h)); }
     else { i.x = within(item.x + dx, 0, 1 - i.w); i.y = within(item.y + dy, 0, 1 - i.h); }
     setBox(box, i);
   };
@@ -858,16 +885,18 @@ function itemCard(i) {
   const card = $("itemCard");
   card.hidden = !i; card.dataset.id = i?.id || "";
   if (!i) return card.replaceChildren();
-  let n = 0;
+  let n = 0; const free = freely(i); // saving can happen after another page opened
   const field = (label, input) => { input.id = "i" + n++; return h("div", { className: "field" }, h("label", { htmlFor: input.id }, label), input); };
-  const number = (label, k) => field(label + " (%)", h("input", { type: "number", min: k === "w" ? 5 : 0, max: 100, step: 1, value: Math.round(i[k] * 100),
-    onchange: act((ev) => { const v = Number(ev.target.value) / 100; return editItem(i.id, (x) => { if (k === "w") resize(x, v); else x[k] = within(v, 0, 1 - (k === "x" ? x.w : x.h)); }); }) }));
+  const number = (label, k) => field(label + " (%)", h("input", { type: "number", min: k === "w" ? 5 : k === "h" ? 2 : 0, max: 100, step: 1, value: Math.round(i[k] * 100),
+    onchange: act((ev) => { const v = Number(ev.target.value) / 100; return editItem(i.id, (x) => { if (free && (k === "w" || k === "h")) x[k] = within(v, k === "w" ? .05 : .02, 1 - (k === "w" ? x.x : x.y)); else if (k === "w") resize(x, v); else x[k] = within(v, 0, 1 - (k === "x" ? x.w : x.h)); }); }) }));
   const place = (label, x, y, w) => h("button", { onclick: act(() => editItem(i.id, (o) => { const r = o.h / o.w; w = Math.min(w ?? o.w, 1 / r); Object.assign(o, { w, h: w * r, x: x * (1 - w), y: y * (1 - w * r) }); })) }, label);
   card.replaceChildren(h("h2", {}, itemName(i)),
     i.source.kind === "text" ? field("Text", h("textarea", { rows: 2, maxLength: 300, value: i.source.text, onchange: act((ev) => editItem(i.id, (x) => (x.source.text = ev.target.value))) })) : "",
     i.source.kind === "text" ? field("Colour", h("input", { type: "color", value: i.source.color, onchange: act((ev) => editItem(i.id, (x) => (x.source.color = ev.target.value))) })) : "",
-    h("div", { className: "three" }, number("Left", "x"), number("Top", "y"), number("Width", "w")),
-    h("div", { className: "row", style: "margin-bottom: 13px" }, place("Fill", 0, 0, 1), place("Middle", .5, .5)),
+    h("div", { className: "three" }, number("Left", "x"), number("Top", "y"), number("Width", "w"), free ? number("Height", "h") : ""),
+    free ? field("When it doesn't fit, keep the left or top \u2194 right or bottom", h("input", { type: "range", min: 0, max: 1, step: .05, value: i.part, onchange: act((ev) => { const v = Number(ev.target.value); return editItem(i.id, (x) => (x.part = v)); }) })) : "",
+    free ? h("label", { className: "check" }, h("input", { type: "checkbox", checked: i.blur, onchange: act((ev) => { const v = ev.target.checked; return editItem(i.id, (x) => (x.blur = v)); }) }), "Blur it, as a background") : "",
+    h("div", { className: "row", style: "margin-bottom: 13px" }, free ? h("button", { onclick: act(() => editItem(i.id, (o) => Object.assign(o, { x: 0, y: 0, w: 1, h: 1 }))) }, "Fill") : place("Fill", 0, 0, 1), place("Middle", .5, .5)),
     h("div", { className: "row" }, i.source.kind === "main" ? h("button", { onclick: setup }, "Change what it shows") : "",
       h("button", { onclick: act(() => editScene((c) => (c.items = c.items.filter((x) => x.id !== i.id)))) }, "Remove")));
 }
@@ -877,13 +906,24 @@ $("addItem").onchange = act(async (ev) => {
   if (!v) return;
   if (sceneNow().items.length >= 20) throw new Error("A scene holds at most 20 things.");
   if (v === "picture") {
-    const to = S.settings.scene;
+    const to = sceneNow().id;
     return files(PICS, false, act(async ([f]) => { const pic = await createImageBitmap(f), ratio = pic.width / pic.height; pic.close(); await inTurn(() => call(`/scenes/${to}/picture?ratio=${ratio}`, "POST", f)); }));
   }
-  const item = v === "main" ? { source: { kind: "main" } } : v === "text" ? { source: { kind: "text", text: "Your text", color: "#ffffff" }, x: .3, y: .05, w: .4, h: .12 }
-    : { source: v === "portal" ? { kind: "screen", pick: "portal:" + id } : v.startsWith("camera:") ? { kind: "camera", name: v.slice(at + 1) } : { kind: "screen", pick: v.slice(at + 1) }, x: .68, y: .68, w: .3, h: .3 };
+  const item = v === "main" ? { source: { kind: "main" } } : v === "text" ? { source: { kind: "text", text: "Your text", color: "#ffffff" }, ...(upright() ? { x: .1, y: .05, w: .8, h: .08 } : { x: .3, y: .05, w: .4, h: .12 }) }
+    : v === "yours" ? { source: { kind: "camera", name: "" }, x: 0, y: 0, w: 1, h: .3125 }
+    : { source: v === "portal" ? { kind: "screen", pick: "portal:" + id } : v.startsWith("camera:") ? { kind: "camera", name: v.slice(at + 1) } : { kind: "screen", pick: v.slice(at + 1) }, ...(upright() ? { x: 0, y: .34375, w: 1, h: .3125 } : { x: .68, y: .68, w: .3, h: .3 }) };
   await editScene((c) => c.items.push({ id, ...item })); chosen = id;
 });
+const LAYOUTS = { // the first is also what the app starts with
+  "Whole game": [{ blur: true }, { y: .34375, h: .3125 }, { camera: true, y: .03125, h: .3125 }],
+  "Camera above, game below": [{ y: .36, h: .64 }, { camera: true, h: .36 }],
+  "Game fills it": [{}, { camera: true, x: .05, y: .08, w: .4, h: .127 }],
+};
+$("layouts").append(...Object.entries(LAYOUTS).map(([name, list]) => { let sure; const b = h("button", { onclick: act(async () => {
+  if (!sure) { b.textContent = "Click again to replace yours"; sure = setTimeout(() => { sure = 0; b.textContent = name; }, 4000); return; }
+  clearTimeout(sure); sure = 0; b.textContent = name; chosen = null;
+  await inTurn(() => call("/settings", "POST", { vertical: { items: list.map(({ camera, ...box }) => ({ source: camera ? { kind: "camera", name: "" } : { kind: "main" }, ...box })) } }));
+}) }, name); return b; }));
 $("addItem").addEventListener("pointerdown", () => loadChoices().catch(() => {}));
 $("sceneName").onchange = act((ev) => editScene((c) => (c.name = ev.target.value)));
 $("dropScene").onclick = act(() => { if (!sureScene) { sureScene = true; return; } sureScene = false; chosen = null; return editScene((c, list) => list.splice(list.indexOf(c), 1)); });
@@ -994,11 +1034,12 @@ $("go").onclick = start("start");
 $("end").onclick = act(() => call("/live/stop"));
 $("test").onclick = start("test");
 $("rec").onclick = act(async () => {
-  if (["off", "failed"].includes(S.record.phase)) return call("/record/start");
+  if (!active(S.record) && !active(S.tall.record)) return call("/record/start");
   await call("/record/stop"); toast("Recordings are saved in " + S.record_dir);
 });
 $("site").onchange = act((ev) => call("/settings", "POST", { site: ev.target.value }));
 $("streamKey").onchange = act(async (ev) => { await call("/settings", "POST", { stream_key: ev.target.value }); ev.target.value = ""; toast("Key saved."); });
+$("tallKey").onchange = act(async (ev) => { await call("/settings", "POST", { vertical: { stream_key: ev.target.value } }); ev.target.value = ""; toast("Key saved."); });
 $("tipToken").onchange = act(async (ev) => { const v = ev.target.value.trim(); ev.target.value = ""; if (v) await call("/settings", "POST", { tip_token: v }); });
 $("tipForget").onclick = act(() => call("/settings", "POST", { tip_token: "" }));
 $("mute").onclick = $("muteBig").onclick = act(() => call("/mute/" + !S.muted));
@@ -1015,7 +1056,7 @@ $("cancelLogin").onclick = act(() => call("/twitch/logout"));
 $("login").oncancel = $("cancelLogin").onclick;
 $("postList").onclick = act(async () => { if (!S.twitch.name) throw new Error("Log in with Twitch first."); await call("/twitch/list"); });
 $("spawn").onfocus = (e) => e.target.select();
-function askQuit() { $("quitTitle").textContent = ["off", "failed"].includes(S?.stream.phase) ? "You are still recording" : S?.testing ? "Your test stream is still running" : "You are live"; $("quit").showModal(); }
+function askQuit() { $("quitTitle").textContent = S && !active(S.stream) && !active(S.tall.stream) ? "You are still recording" : S?.testing ? "Your test stream is still running" : "You are live"; $("quit").showModal(); }
 $("quitYes").onclick = () => window.ipc?.postMessage("quit");
 $("quitNo").onclick = () => $("quit").close();
 for (const id of [...LINES.map((k) => "pick" + k), "mic", "cam1", "cam2", "card"]) $(id).addEventListener("pointerdown", () => loadChoices().catch(() => {}));

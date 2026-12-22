@@ -73,6 +73,14 @@ Twitch each get a card at the top of the picture, one at a time, with your own s
 version has to log out and in once for watch streaks and charity donations. Tips come from Streamlabs once you paste your Socket API token on the
 same page. Not tried with real Twitch or Streamlabs events yet.
 
+## Vertical picture
+
+Off by default: **More, Make a vertical picture too**. The Vertical page then has a second picture, 720x1280, with its own
+layout: start from one of three, drag and stretch things, choose what part of the game stays. It is recorded to a file of
+its own ("... vertical.mkv"), and can go live on YouTube or another site together with your normal stream. A Twitch test
+never starts it, because the other site has viewers. It takes a second encoder; when the computer can't keep up, the
+vertical picture loses quality first. Not possible yet: both on the same Twitch channel, and a layout per scene.
+
 ## Shortcuts
 
 **More, See and change shortcuts** lists a key for everything: going live, recording, muting, screens, scenes, emotes and what is

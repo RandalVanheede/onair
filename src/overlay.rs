@@ -1,5 +1,5 @@
 //! Draws everything that lies on top of the video: emotes, the PNGtuber, stream screens and the top bar.
-//! Positions are in a 1920x1080 space and scaled to the real canvas.
+//! Positions are in a 1920x1080 space, or 1080x1920 for the vertical picture, and scaled to the real canvas.
 use crate::alerts::Alert;
 use crate::settings::{Emote, Screens, Settings, Source, Store, Tuber};
 use crate::sprite::{Cache, Sprite};
@@ -14,8 +14,6 @@ use std::f32::consts::{PI, TAU};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
-const W: f32 = 1920.0;
-const H: f32 = 1080.0;
 /// how long an alert takes to leave
 const ALERT_OUT: f32 = 0.5;
 const EDGE: f32 = 16.0;
@@ -45,6 +43,7 @@ struct Spawn {
     copies: Vec<Copy>,
 }
 
+/// Place and size are parts of the avatar's size, from the middle of its feet.
 struct Sparkle {
     x: f32,
     y: f32,
@@ -73,7 +72,7 @@ struct State {
     changed: f64,
     svgs: HashMap<String, Arc<Pixmap>>,
     alert: Option<Showing>,
-    /// the card of the alert on screen, by what made it: measuring text is slow
+    /// the cards of the alert on screen, by what made them: measuring text is slow
     cards: HashMap<String, (String, f32, f32)>,
 }
 
@@ -95,13 +94,25 @@ pub type Dirty = Vec<(u32, u32, u32, u32)>;
 
 struct Canvas<'a> {
     map: &'a mut Pixmap,
+    /// the space things are placed in, and its scale to pixels
+    w: f32,
+    h: f32,
     k: f32,
     /// things far apart stay apart, so the empty space between them costs nothing
     dirty: Vec<Rect>,
 }
 
-impl Canvas<'_> {
-    /// Draws a picture whose own pixels are mapped by `t` into 1920x1080 space.
+impl<'a> Canvas<'a> {
+    fn new(map: &'a mut Pixmap) -> Self {
+        let (w, h) = if map.height() > map.width() { (1080.0, 1920.0) } else { (1920.0, 1080.0) };
+        Self { k: map.width() as f32 / w, w, h, map, dirty: vec![] }
+    }
+
+    fn tall(&self) -> bool {
+        self.h > self.w
+    }
+
+    /// Draws a picture whose own pixels are mapped by `t` into the canvas' space.
     fn picture(&mut self, pic: &Pixmap, t: Transform, opacity: f32) {
         let t = t.post_scale(self.k, self.k);
         let paint = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear };
@@ -261,29 +272,37 @@ impl Overlay {
         true
     }
 
-    /// `voice` is the microphone level, 0 to 100. The canvas must be empty.
+    /// `voice` is the microphone level, 0 to 100. The canvas must be empty. A canvas higher than it is wide gets the
+    /// vertical look; to draw both, pass the same `now` twice.
     /// Also returns the picture that belongs behind everything, in place of the video, while a full screen shows.
     pub fn draw(&self, map: &mut Pixmap, now: f64, voice: f32) -> (Option<Arc<Pixmap>>, Dirty) {
         let settings = self.store.get();
         let mut state = self.state.lock().unwrap();
         let (cw, ch) = (map.width(), map.height());
-        let mut c = Canvas { k: cw as f32 / W, map, dirty: vec![] };
+        let mut c = Canvas::new(map);
+        let shows = |on: bool| !c.tall() || on;
+        let own = &settings.vertical;
+        let (avatar, pops, cards) = (shows(own.avatar), shows(own.emotes), shows(own.alerts));
         let (wanted, when) = *self.wanted.lock().unwrap();
         if wanted != state.screen {
             let begun = std::time::Instant::now();
             if wanted != Screen::None {
-                self.still(&mut state, &settings.screens, wanted, c.k);
+                self.still(&mut state, &settings.screens, wanted, &c);
             }
             (state.before, state.screen) = (state.screen, wanted);
             // the move starts when its picture is ready, so it never begins halfway
             state.changed = when + begun.elapsed().as_secs_f64();
         }
         let still = self.screens(&mut c, &mut state, &settings, now);
-        if still.is_none() {
+        if still.is_none() && avatar {
             self.tuber(&mut c, &mut state, &settings.tuber, now, voice);
         }
-        emotes(&mut c, &mut state, now);
-        self.alerts(&mut c, &mut state, &settings.screens, now);
+        if pops {
+            emotes(&mut c, &mut state, now);
+        }
+        if cards {
+            self.alerts(&mut c, &mut state, &settings.screens, now);
+        }
         let dirty = c.dirty.into_iter().filter_map(|d| {
             let lo = |v: f32, max: u32| (v.floor().max(0.0) as u32).min(max) & !1;
             let hi = |v: f32, max: u32| (v.ceil().max(0.0) as u32 + 1).min(max).next_multiple_of(2).min(max);
@@ -303,7 +322,7 @@ impl Overlay {
         let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers).map_err(|e| eprintln!("screen: {e}")).ok()?;
         let mut map = Pixmap::new((w * k).ceil() as u32, (h * k).ceil() as u32)?;
         resvg::render(&tree, Transform::from_scale(k, k), &mut map.as_mut());
-        if state.svgs.len() > 12 {
+        if state.svgs.len() > 24 {
             state.svgs.clear(); // old colours and names
         }
         let map = Arc::new(map);
@@ -344,8 +363,8 @@ impl Overlay {
     }
 
     /// A full screen without the parts that move.
-    fn still(&self, state: &mut State, look: &Screens, screen: Screen, k: f32) -> Option<Arc<Pixmap>> {
-        self.svg(state, full_screen(look, screen, chrono::Local::now().naive_local()), W, H, k)
+    fn still(&self, state: &mut State, look: &Screens, screen: Screen, c: &Canvas) -> Option<Arc<Pixmap>> {
+        self.svg(state, full_screen(look, screen, chrono::Local::now().naive_local(), c.tall()), c.w, c.h, c.k)
     }
 
     /// Returns the backdrop when a screen covers the whole picture; it is not drawn on the canvas then.
@@ -353,17 +372,17 @@ impl Overlay {
         let look = &settings.screens;
         let t = (now - state.changed) as f32 / look.transition;
         if t >= 1.0 {
-            let still = if state.screen == Screen::None { None } else { self.still(state, look, state.screen, c.k) };
-            self.one_screen(c, state, look, state.screen, 0.0, now, still.is_none());
+            let still = if state.screen == Screen::None { None } else { self.still(state, look, state.screen, c) };
+            self.one_screen(c, state, settings, state.screen, 0.0, now, still.is_none());
             return still;
         }
         // The new screen comes down from above and pushes the old one out; the character rides on the seam
         let own = (!look.character.is_empty()).then(|| self.cache.get(&self.store.media(&look.character))).flatten();
         let size = 360.0;
-        let seam = -size / 2.0 + (H + size) * ease(t.max(0.0));
+        let seam = -size / 2.0 + (c.h + size) * ease(t.max(0.0));
         let (new, old) = (state.screen, state.before);
-        self.one_screen(c, state, look, old, seam.max(0.0), now, true);
-        self.one_screen(c, state, look, new, seam.min(H) - H, now, true);
+        self.one_screen(c, state, settings, old, seam.max(0.0), now, true);
+        self.one_screen(c, state, settings, new, seam.min(c.h) - c.h, now, true);
         let pic = match &own {
             Some(sprite) => Some(sprite.at((now - state.changed) as f32).clone()),
             None => self.svg(state, mascot(look), 300.0, 300.0, c.k).map(|p| (*p).clone()),
@@ -371,7 +390,7 @@ impl Overlay {
         if let Some(pic) = pic {
             let s = size / pic.width().max(pic.height()) as f32;
             let sway = (t * TAU * 1.5).sin() * 6.0;
-            let at = Transform::from_translate(W / 2.0, seam)
+            let at = Transform::from_translate(c.w / 2.0, seam)
                 .pre_rotate(sway)
                 .pre_scale(s, s)
                 .pre_translate(-(pic.width() as f32) / 2.0, -(pic.height() as f32) / 2.0);
@@ -380,30 +399,33 @@ impl Overlay {
         None
     }
 
-    fn one_screen(&self, c: &mut Canvas, state: &mut State, look: &Screens, screen: Screen, dy: f32, now: f64, backdrop: bool) {
+    fn one_screen(&self, c: &mut Canvas, state: &mut State, settings: &Settings, screen: Screen, dy: f32, now: f64, backdrop: bool) {
+        let look = &settings.screens;
         let back = |k: f32| Transform::from_scale(1.0 / k, 1.0 / k);
         if screen == Screen::None {
-            if look.bar {
-                if let Some((svg, w)) = top_bar(look) {
-                    if let Some(p) = self.svg(state, svg, w, 130.0, c.k) {
-                        c.picture(&p, back(c.k).post_translate((W - w) / 2.0, 20.0 + dy), 1.0);
+            if look.bar && (!c.tall() || settings.vertical.bar) {
+                if let Some((svg, w, h)) = top_bar(look, if c.tall() { 2 } else { 4 }) {
+                    if let Some(p) = self.svg(state, svg, w, h, c.k) {
+                        c.picture(&p, back(c.k).post_translate((c.w - w) / 2.0, 20.0 + dy), 1.0);
                     }
                 }
             }
             return;
         }
         if backdrop {
-            let Some(p) = self.still(state, look, screen, c.k) else { return };
+            let Some(p) = self.still(state, look, screen, c) else { return };
             // 848x480 is a little taller than 16:9; without the stretch the game shows below the screen
             let tall = c.map.height() as f32 / c.k / p.height() as f32;
             c.picture(&p, Transform::from_scale(1.0 / c.k, tall).post_translate(0.0, dy), 1.0);
         }
+        let at = places(c.tall());
         // twinkling stars
         let star = star_path();
         for i in 0..14 {
             let f = i as f32;
-            let (x, y) = ((f * 397.0 + 130.0) % W, (f * 211.0 + 70.0) % (H * 0.95));
-            if (400.0..1520.0).contains(&x) && (280.0..800.0).contains(&y) {
+            let (x, y) = ((f * 397.0 + 130.0) % c.w, (f * 211.0 * c.h / 1080.0 + 70.0) % (c.h * 0.95));
+            let (left, top, w, h) = at.sign;
+            if (left + 60.0..left + w - 60.0).contains(&x) && (top - 50.0..top + h + 140.0).contains(&y) {
                 continue; // behind the sign
             }
             let glow = ((now as f32 * (1.2 + f * 0.13) + f).sin() + 1.0) / 2.0;
@@ -414,11 +436,11 @@ impl Overlay {
         }
         if let Some(m) = self.svg(state, mascot(look), 300.0, 300.0, c.k) {
             let bob = (now as f32 * TAU / 3.0).sin() * 12.0;
-            c.picture(&m, back(c.k).post_translate(380.0, 390.0 + bob + dy), 1.0);
+            c.picture(&m, back(c.k).post_translate(at.pet.0, at.pet.1 + bob + dy), 1.0);
         }
         if screen == Screen::Ending && look.ending_minutes > 0 {
             let left = 1.0 - ((now - state.changed) as f32 / (look.ending_minutes as f32 * 60.0)).clamp(0.0, 1.0);
-            if let Some(r) = Rect::from_xywh(730.0, 688.0, (780.0 * left).max(1.0), 24.0) {
+            if let Some(r) = Rect::from_xywh(at.timer.0 + 10.0, at.timer.1 + 10.0, (780.0 * left).max(1.0), 24.0) {
                 c.path(&PathBuilder::from_rect(r), hex(&look.accent), None, Transform::from_translate(0.0, dy));
             }
         }
@@ -438,8 +460,7 @@ impl Overlay {
             return;
         }
         // everything is a part of the width, so the card fits any picture; a tall one gets a bigger card
-        let (width, height) = (c.map.width() as f32 / c.k, c.map.height() as f32 / c.k);
-        let tall = height * 3.0 >= width * 4.0;
+        let (width, tall) = (c.w, c.tall());
         let vw = width / 100.0;
         let (title, name, detail, pet) = match (tall, alert.big) {
             (false, false) => (1.7, 3.4, 1.8, 10.0),
@@ -492,7 +513,9 @@ impl Overlay {
                     ground = look.ground,
                     night = look.night,
                 );
-                state.cards.clear();
+                if state.cards.len() > 1 {
+                    state.cards.clear(); // one for the wide picture and one for the vertical one
+                }
                 state.cards.insert(key, (svg.clone(), w, h));
                 (svg, w, h)
             }
@@ -555,14 +578,14 @@ impl Overlay {
         }
         let blinking = now >= state.blink;
 
-        let size = H * t.size / 100.0;
+        let size = c.w.min(c.h) * t.size / 100.0;
         let x = match t.corner.as_str() {
             "bottom-left" => size / 2.0,
-            "bottom" => W / 2.0,
-            _ => W - size / 2.0,
+            "bottom" => c.w / 2.0,
+            _ => c.w - size / 2.0,
         };
-        let feet = Transform::from_translate(x, H);
-        ring(c, t, x, H - size, size);
+        let feet = Transform::from_translate(x, c.h);
+        ring(c, t, x, c.h - size, size);
 
         let pick = |names: &[&String]| {
             names.iter().filter(|n| !n.is_empty()).find_map(|n| self.cache.get(&self.store.media(n)))
@@ -589,9 +612,9 @@ impl Overlay {
             state.next_sparkle = now + 0.16;
             let side = if rand::random() { 0.08 } else { 0.70 };
             state.sparkles.push(Sparkle {
-                x: x - size / 2.0 + size * (side + rand::random::<f32>() * 0.22),
-                y: H - size + size * (0.04 + rand::random::<f32>() * 0.4),
-                size: size * (0.03 + rand::random::<f32>() * 0.03),
+                x: side + rand::random::<f32>() * 0.22 - 0.5,
+                y: rand::random::<f32>() * 0.4 - 0.96,
+                size: 0.03 + rand::random::<f32>() * 0.03,
                 gold: rand::random::<f32>() < 0.6,
                 start: now,
             });
@@ -600,9 +623,9 @@ impl Overlay {
         let star = star_path();
         for s in &state.sparkles {
             let p = (now - s.start) as f32 / 0.8;
-            let scale = (p * PI).sin() * s.size;
+            let scale = (p * PI).sin() * s.size * size;
             let color = hex(if s.gold { "#ffd84a" } else { "#fffbe8" });
-            c.path(&star, color, None, Transform::from_translate(s.x, s.y).pre_rotate(p * 90.0).pre_scale(scale, scale));
+            c.path(&star, color, None, Transform::from_translate(x + s.x * size, c.h + s.y * size).pre_rotate(p * 90.0).pre_scale(scale, scale));
         }
     }
 }
@@ -737,24 +760,24 @@ fn emotes(c: &mut Canvas, state: &mut State, now: f64) {
     let k = s.size / pic.width() as f32;
     let h = pic.height() as f32 * k;
     for copy in &s.copies {
-        let (x, y) = (place(copy.at.0, W, s.size), place(copy.at.1, H, h));
+        let (x, y) = (place(copy.at.0, c.w, s.size), place(copy.at.1, c.h, h));
         let p = t / total;
         let dir = if copy.left { -1.0 } else { 1.0 };
         let across = |dy: f32| {
             let off = s.size / 2.0 + EDGE;
-            let from = if copy.left { W + off } else { -off };
-            let to = if copy.left { -off } else { W + off };
+            let from = if copy.left { c.w + off } else { -off };
+            let to = if copy.left { -off } else { c.w + off };
             Transform::from_translate(from + (to - from) * p, y + dy).pre_scale(dir, 1.0)
         };
         let spot = match s.emote.animation.as_str() {
             "walk" | "run" => across(0.0),
-            "fly-by" => across((p * 4.0 * PI).sin() * H * 0.1),
-            "throw" => across((H - y + s.size) * (2.0 * p - 1.0).powi(2)),
+            "fly-by" => across((p * 4.0 * PI).sin() * c.h * 0.1),
+            "throw" => across((c.h - y + s.size) * (2.0 * p - 1.0).powi(2)),
             _ => Transform::from_translate(x, y),
         };
         let mirror = if s.emote.mirror { -1.0 } else { 1.0 };
         let at = spot
-            .pre_concat(animation(&s.emote.animation, t * s.emote.speed, s.secs, h))
+            .pre_concat(animation(&s.emote.animation, t * s.emote.speed, s.secs, h, c.h))
             .pre_scale(mirror, 1.0)
             .pre_rotate(s.emote.rotate)
             .pre_scale(k, k)
@@ -780,8 +803,8 @@ fn keys(t: f32, frames: &[(f32, f32)]) -> f32 {
     frames[frames.len() - 1].1
 }
 
-/// The emote's own movement around its centre, `t` in (sped up) seconds, `h` its height.
-fn animation(name: &str, t: f32, secs: f32, h: f32) -> Transform {
+/// The emote's own movement around its centre, `t` in (sped up) seconds, `h` its height, `room` that of the picture.
+fn animation(name: &str, t: f32, secs: f32, h: f32, room: f32) -> Transform {
     let id = Transform::identity;
     let cycle = |len: f32| (t / len).fract();
     let once = (t / secs).min(1.0);
@@ -817,7 +840,7 @@ fn animation(name: &str, t: f32, secs: f32, h: f32) -> Transform {
         "grow" => scale(1.0 + 1.2 * once * once),
         "shrink" => scale(1.0 - 0.7 * once * once),
         "zoom" => scale(1.0 + 5.0 * once.powi(3)),
-        "float" => Transform::from_translate(0.0, -0.35 * H * ease(once)),
+        "float" => Transform::from_translate(0.0, -0.35 * room * ease(once)),
         "walk" => {
             let p = cycle(0.5);
             let y = keys(p, &[(0.0, 0.0), (0.25, -14.0), (0.5, 0.0), (0.75, -14.0), (1.0, 0.0)]);
@@ -837,7 +860,7 @@ fn animation(name: &str, t: f32, secs: f32, h: f32) -> Transform {
         "drop" => {
             let p = (t / 1.2).min(1.0);
             let y = if p < 0.45 {
-                -(H + h) * (1.0 - (p / 0.45).powi(2))
+                -(room + h) * (1.0 - (p / 0.45).powi(2))
             } else {
                 h * keys(p, &[(0.45, 0.0), (0.6, -0.15), (0.72, 0.0), (0.82, -0.04), (0.92, 0.0), (1.0, 0.0)])
             };
@@ -932,7 +955,29 @@ fn mascot(s: &Screens) -> String {
     )
 }
 
-fn full_screen(s: &Screens, screen: Screen, now: chrono::NaiveDateTime) -> String {
+/// Where things are on a full screen.
+struct Places {
+    /// x, y, width, height
+    sign: (f32, f32, f32, f32),
+    pet: (f32, f32),
+    title: (f32, f32),
+    anchor: &'static str,
+    timer: (f32, f32),
+    /// the first planned stream, and from there to the next
+    plan: (f32, f32),
+    step: (f32, f32),
+}
+
+fn places(tall: bool) -> Places {
+    if tall {
+        Places { sign: (60.0, 800.0, 960.0, 330.0), pet: (390.0, 470.0), title: (540.0, 970.0), anchor: "middle", timer: (140.0, 1148.0), plan: (360.0, 1160.0), step: (0.0, 96.0) }
+    } else {
+        Places { sign: (340.0, 330.0, 1240.0, 330.0), pet: (380.0, 390.0), title: (720.0, 500.0), anchor: "start", timer: (720.0, 678.0), plan: (400.0, 690.0), step: (380.0, 0.0) }
+    }
+}
+
+fn full_screen(s: &Screens, screen: Screen, now: chrono::NaiveDateTime, tall: bool) -> String {
+    let at = places(tall);
     let (title, sub) = match screen {
         Screen::Starting => ("Starting soon", "Grab a drink, we are almost live"),
         Screen::Brb => ("Be right back", "Short break, don't go away"),
@@ -942,33 +987,43 @@ fn full_screen(s: &Screens, screen: Screen, now: chrono::NaiveDateTime) -> Strin
     let base = if screen == Screen::Offline { &s.night } else { &s.ground };
     let mut chips = String::new();
     if matches!(screen, Screen::Ending | Screen::Offline) {
-        let y = if screen == Screen::Ending { 760 } else { 690 };
+        let top = at.plan.1 + if screen == Screen::Ending { 70.0 } else { 0.0 };
         for (i, when) in upcoming(&s.schedule, now).iter().take(3).enumerate() {
-            let x = 400 + i * 380;
+            let (x, y) = (at.plan.0 + i as f32 * at.step.0, top + i as f32 * at.step.1);
             chips += &format!(
                 r##"<rect x="{x}" y="{y}" width="360" height="76" rx="38" fill="#fff" fill-opacity=".1" stroke="{}" stroke-width="4"/><text x="{}" y="{}" font-size="34" text-anchor="middle">{}</text>"##,
                 s.glow,
-                x + 180,
-                y + 50,
+                x + 180.0,
+                y + 50.0,
                 when.format("%a %-d %b, %H:%M")
             );
         }
     }
     let timer = if screen == Screen::Ending && s.ending_minutes > 0 {
-        format!(r##"<rect x="720" y="678" width="800" height="44" rx="22" fill="none" stroke="{}" stroke-width="5"/>"##, s.accent)
+        format!(r##"<rect x="{}" y="{}" width="800" height="44" rx="22" fill="none" stroke="{}" stroke-width="5"/>"##, at.timer.0, at.timer.1, s.accent)
     } else {
         String::new()
     };
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-weight="700" fill="#fff">
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700" fill="#fff">
 <defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="{base}" stop-opacity=".8"/><stop offset=".55" stop-color="{base}"/><stop offset="1" stop-color="{night}"/></linearGradient>
 <filter id="f" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="14"/></filter></defs>
-<rect width="1920" height="1080" fill="{night}"/><rect width="1920" height="1080" fill="url(#g)"/>
-<rect x="340" y="330" width="1240" height="330" rx="70" fill="none" stroke="{glow}" stroke-width="16" filter="url(#f)"/>
-<rect x="340" y="330" width="1240" height="330" rx="70" fill="{night}" fill-opacity=".45" stroke="{glow}" stroke-width="8"/>
-<text x="720" y="500" font-size="112" fill="{accent}" filter="url(#f)">{title}</text>
-<text x="720" y="500" font-size="112">{title}</text>
-<text x="724" y="580" font-size="40" fill="{glow}">{sub}</text>{timer}{chips}</svg>"##,
+<rect width="{w}" height="{h}" fill="{night}"/><rect width="{w}" height="{h}" fill="url(#g)"/>
+<rect x="{sx}" y="{sy}" width="{sw}" height="{sh}" rx="70" fill="none" stroke="{glow}" stroke-width="16" filter="url(#f)"/>
+<rect x="{sx}" y="{sy}" width="{sw}" height="{sh}" rx="70" fill="{night}" fill-opacity=".45" stroke="{glow}" stroke-width="8"/>
+<g text-anchor="{anchor}"><text x="{x}" y="{y}" font-size="112" fill="{accent}" filter="url(#f)">{title}</text>
+<text x="{x}" y="{y}" font-size="112">{title}</text>
+<text x="{x}" y="{below}" font-size="40" fill="{glow}">{sub}</text></g>{timer}{chips}</svg>"##,
+        w = if tall { 1080 } else { 1920 },
+        h = if tall { 1920 } else { 1080 },
+        sx = at.sign.0,
+        sy = at.sign.1,
+        sw = at.sign.2,
+        sh = at.sign.3,
+        x = at.title.0,
+        y = at.title.1,
+        below = at.title.1 + 80.0,
+        anchor = at.anchor,
         night = s.night,
         glow = s.glow,
         accent = s.accent
@@ -989,8 +1044,8 @@ fn icon_of(kind: &str, color: &str) -> String {
     format!("<path d='{path}' fill='{color}' fill-rule='evenodd'/>")
 }
 
-/// Latest follower, sub and cheer. None while there is nothing to show.
-fn top_bar(s: &Screens) -> Option<(String, f32)> {
+/// Latest follower, sub and cheer, with its width and height. None while there is nothing to show.
+fn top_bar(s: &Screens, per_row: usize) -> Option<(String, f32, f32)> {
     let items: Vec<(&str, &str)> = [
         (s.bar_follow, "New follower", s.follow.as_str()),
         (s.bar_sub, "Latest sub", s.sub.as_str()),
@@ -1004,25 +1059,29 @@ fn top_bar(s: &Screens) -> Option<(String, f32)> {
     if items.is_empty() {
         return None;
     }
-    let w = items.len() as f32 * 440.0 + 40.0;
+    let w = items.len().min(per_row) as f32 * 440.0 + 40.0;
+    let h = items.len().div_ceil(per_row) as f32 * 86.0 + 44.0;
     let mut body = String::new();
     for (i, (label, text)) in items.iter().enumerate() {
-        let x = 50.0 + i as f32 * 440.0;
+        let (x, y) = (50.0 + (i % per_row) as f32 * 440.0, (i / per_row) as f32 * 86.0);
         let short: String = text.chars().take(22).collect();
         body += &format!(
-            r##"<text x="{x}" y="52" font-size="24" fill="{}">{label}</text><text x="{x}" y="90" font-size="34">{}</text>"##,
+            r##"<text x="{x}" y="{}" font-size="24" fill="{}">{label}</text><text x="{x}" y="{}" font-size="34">{}</text>"##,
+            y + 52.0,
             s.glow,
+            y + 90.0,
             escape(&short)
         );
     }
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="130" font-family="sans-serif" font-weight="700" fill="#fff">
-<rect x="8" y="8" width="{}" height="100" rx="34" fill="{}" fill-opacity=".88" stroke="{}" stroke-width="6"/>{body}</svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700" fill="#fff">
+<rect x="8" y="8" width="{}" height="{}" rx="34" fill="{}" fill-opacity=".88" stroke="{}" stroke-width="6"/>{body}</svg>"##,
         w - 16.0,
+        h - 30.0,
         s.night,
         s.glow
     );
-    Some((svg, w))
+    Some((svg, w, h))
 }
 
 /// Planned streams after `now`, soonest first.
@@ -1083,47 +1142,65 @@ mod tests {
     #[test]
     fn a_screen_covers_everything_after_its_transition() {
         let (o, _) = overlay();
-        for s in [Screen::Starting, Screen::Brb, Screen::Ending, Screen::Offline] {
+        for (s, (w, h)) in [Screen::Starting, Screen::Brb, Screen::Ending, Screen::Offline].into_iter().flat_map(|s| [(s, (960, 540)), (s, (540, 960))]) {
             o.show_screen(s, 50.0);
-            let mut map = Pixmap::new(960, 540).unwrap();
+            let mut map = Pixmap::new(w, h).unwrap();
             let (still, moving) = o.draw(&mut map, 60.0, 0.0);
             let still = still.expect("a backdrop");
-            assert!((still.width(), still.height()) == (960, 540) && still.pixels().iter().all(|p| p.alpha() == 255), "{s:?} leaks the game");
+            assert!((still.width(), still.height()) == (w, h) && still.pixels().iter().all(|p| p.alpha() == 255), "{s:?} leaks the game");
             // only the stars and the character are drawn again and again
             let area: u32 = moving.iter().map(|d| (d.2 - d.0) * (d.3 - d.1)).sum();
             assert!(area > 0 && area < 960 * 540 / 5, "{s:?} redraws {area}");
             o.show_screen(Screen::None, 70.0);
-            let (still, moving) = o.draw(&mut Pixmap::new(960, 540).unwrap(), 80.0, 0.0);
+            let (still, moving) = o.draw(&mut Pixmap::new(w, h).unwrap(), 80.0, 0.0);
             assert!(still.is_none() && moving.is_empty());
         }
     }
 
     #[test]
+    fn the_vertical_picture_moves_along_but_shows_only_what_it_should() {
+        let (o, emote) = overlay();
+        o.store.change(|s| (s.tuber.on, s.tuber.idle, s.screens.bar) = (true, "a.png".into(), true)).unwrap();
+        o.fire(&Emote { animation: "float".into(), ..emote }, 0.0);
+        let draw = |now| [(1280, 720), (720, 1280)].map(|(w, h)| o.draw(&mut Pixmap::new(w, h).unwrap(), now, 80.0).1.len());
+        draw(0.02);
+        let amp = o.state.lock().unwrap().amp;
+        assert_eq!(draw(0.04), [3, 3], "avatar, emote and bar");
+        let twice = o.state.lock().unwrap().amp;
+        o.draw(&mut Pixmap::new(720, 1280).unwrap(), 0.04, 80.0);
+        assert!(twice > amp && o.state.lock().unwrap().amp == twice, "a second picture does not speed the avatar up");
+        o.store.change(|s| (s.vertical.avatar, s.vertical.emotes, s.vertical.bar) = (false, false, false)).unwrap();
+        assert_eq!(draw(1.1), [3, 0]);
+    }
+
+    #[test]
     fn going_from_screen_to_screen_never_shows_the_game() {
-        let (o, _) = overlay();
-        let draw = |now| {
-            let mut map = Pixmap::new(848, 480).unwrap();
-            let (still, _) = o.draw(&mut map, now, 0.0);
-            (still.is_some(), map.pixels().iter().filter(|p| p.alpha() < 255).count())
-        };
-        o.show_screen(Screen::Starting, 10.0);
-        assert!(draw(60.0).0);
-        o.show_screen(Screen::Brb, 100.0);
-        let mut moving = 0;
-        for i in 0..400 {
-            let (settled, holes) = draw(100.0 + i as f64 * 0.05);
-            if !settled {
-                moving += 1;
-                assert_eq!(holes, 0, "step {i}");
+        for (w, h) in [(848, 480), (720, 1280), (432, 768)] {
+            let (o, _) = overlay();
+            let draw = |now| {
+                let mut map = Pixmap::new(w, h).unwrap();
+                let (still, _) = o.draw(&mut map, now, 0.0);
+                (still.is_some(), map.pixels().iter().filter(|p| p.alpha() < 255).count())
+            };
+            o.show_screen(Screen::Starting, 10.0);
+            assert!(draw(60.0).0);
+            o.show_screen(Screen::Brb, 100.0);
+            let mut moving = 0;
+            for i in 0..400 {
+                let (settled, holes) = draw(100.0 + i as f64 * 0.05);
+                if !settled {
+                    moving += 1;
+                    assert_eq!(holes, 0, "step {i}");
+                }
             }
+            assert!(moving > 3);
         }
-        assert!(moving > 3);
     }
 
     #[test]
     fn things_in_opposite_corners_do_not_drag_the_middle_along() {
         let mut map = Pixmap::new(1920, 1080).unwrap();
-        let mut c = Canvas { map: &mut map, k: 1.0, dirty: vec![] };
+        let mut c = Canvas::new(&mut map);
         c.touch(Rect::from_xywh(0.0, 0.0, 400.0, 130.0));
         c.touch(Rect::from_xywh(1600.0, 800.0, 300.0, 280.0));
         assert_eq!(c.dirty.len(), 2);
@@ -1153,12 +1230,14 @@ mod tests {
     #[test]
     fn the_bar_shows_before_anyone_followed() {
         let mut s = Screens { bar_sub: false, ..Screens::default() };
-        let (svg, _) = top_bar(&s).unwrap();
+        let (svg, wide, _) = top_bar(&s, 4).unwrap();
+        let (_, w, h) = top_bar(&s, 2).unwrap();
+        assert_eq!((wide, w, h), (1360.0, 920.0, 216.0));
         assert_eq!((svg.matches("no one yet").count(), svg.contains("Latest sub")), (3, false));
         s.follow = "<Ann>".into();
-        assert!(top_bar(&s).unwrap().0.contains("&lt;Ann&gt;"));
+        assert!(top_bar(&s, 4).unwrap().0.contains("&lt;Ann&gt;"));
         (s.bar_follow, s.bar_cheer, s.bar_donation) = (false, false, false);
-        assert!(top_bar(&s).is_none());
+        assert!(top_bar(&s, 4).is_none());
     }
 
     #[test]

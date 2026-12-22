@@ -1,6 +1,6 @@
 //! Keeps the wanted sources running, mixes picture and sound, and feeds the stream and the preview.
 use crate::alerts::Alert;
-use crate::encoder::{self, Encoder, TIERS, Tier};
+use crate::encoder::{self, Encoder, TALL, TIERS, Tier};
 use crate::mix::{self, Layer};
 use crate::overlay::{Overlay, Screen};
 use crate::settings::{Emote, INPUTS, Item, LINES, Mode, Scene, Settings, Source, Store};
@@ -44,8 +44,14 @@ struct Slot {
 
 /// One thing to put on the frame, in pixels.
 enum Part {
-    Video { pic: gst::Buffer, from: (usize, usize), size: (usize, usize), at: (usize, usize) },
+    Video { pic: gst::Buffer, from: (usize, usize), size: (usize, usize), at: (usize, usize), crop: Option<Crop> },
     Drawn { layer: Arc<Layer>, at: (usize, usize) },
+}
+
+/// How a video fills a box of another shape: `part` is what `mix::cover` keeps.
+struct Crop {
+    part: f32,
+    blur: bool,
 }
 
 /// What lies over the video.
@@ -59,6 +65,11 @@ struct Drawn {
 impl Slot {
     fn fresh(&self) -> Option<gst::Buffer> {
         self.frame.lock().unwrap().as_ref().map(|f| f.0.clone())
+    }
+
+    /// With its size, for a slot that only cameras use.
+    fn camera(&self) -> Option<(gst::Buffer, (usize, usize))> {
+        self.frame.lock().unwrap().as_ref().map(|f| (f.0.clone(), size_of(&f.2)))
     }
 
     /// Only if it comes from this: a slot may still hold a picture of what it showed before.
@@ -112,11 +123,85 @@ impl Drop for Track {
     }
 }
 
+fn size_of(spec: &Spec) -> (usize, usize) {
+    match spec {
+        Spec::Camera { w, h, .. } => (*w, *h),
+        Spec::Screen { tier, .. } => (tier.w, tier.h),
+        _ => (0, 0),
+    }
+}
+
+/// One picture with its own size, stream and recording: the wide one everybody has, or the vertical one.
+pub struct View {
+    tall: bool,
+    tiers: &'static [Tier],
+    /// index in `tiers`
+    tier: AtomicUsize,
+    pub stream: Arc<Stream>,
+    pub record: Arc<Stream>,
+    /// nothing while nobody is looking
+    drawn: Mutex<Option<Arc<Drawn>>>,
+    preview: tokio::sync::watch::Sender<(u64, Arc<Vec<u8>>)>,
+    /// when the window last asked for a preview picture
+    looked: Mutex<Option<Instant>>,
+}
+
+impl View {
+    fn new(tall: bool) -> Self {
+        Self {
+            tall,
+            tiers: if tall { &TALL } else { &TIERS },
+            tier: AtomicUsize::new(if tall { 0 } else { 2 }),
+            stream: Arc::new(Stream::new()),
+            record: Arc::new(Stream::new()),
+            drawn: Mutex::default(),
+            preview: tokio::sync::watch::channel(Default::default()).0,
+            looked: Mutex::default(),
+        }
+    }
+
+    pub fn tier(&self) -> Tier {
+        self.tiers[self.tier.load(Relaxed)]
+    }
+
+    /// Live or recording.
+    pub fn sending(&self) -> bool {
+        self.stream.on() || self.record.on()
+    }
+
+    fn looking(&self) -> bool {
+        self.looked.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+    }
+
+    /// Somebody is looking: the stream, a recording, or the preview.
+    fn busy(&self) -> bool {
+        self.sending() || self.looking()
+    }
+
+    /// Numbered preview pictures. They are only made while someone keeps asking.
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<(u64, Arc<Vec<u8>>)> {
+        *self.looked.lock().unwrap() = Some(Instant::now());
+        self.preview.subscribe()
+    }
+
+    /// One step down in quality, if there is one.
+    fn lower(&self) -> bool {
+        let i = self.tier.load(Relaxed) + 1;
+        let Some(t) = self.tiers.get(i) else { return false };
+        println!("this computer can't keep up: {}x{} at {} now", t.w, t.h, t.fps);
+        self.tier.store(i, Relaxed);
+        self.stream.restart();
+        self.record.restart();
+        true
+    }
+}
+
 pub struct Engine {
     pub store: Arc<Store>,
     pub overlay: Overlay,
-    pub stream: Arc<Stream>,
-    pub record: Arc<Stream>,
+    pub wide: View,
+    /// costs nothing until `Settings::vertical` is on
+    pub tall: View,
     epoch: Instant,
     audio: gst::Pipeline,
     inputs: HashMap<&'static str, app::AppSrc>,
@@ -138,18 +223,15 @@ pub struct Engine {
     on_air: Mutex<(String, Option<(String, Instant)>)>,
     /// pictures and texts of the scenes by item: what was drawn, and the result
     prints: Mutex<HashMap<String, (String, Option<Arc<Layer>>)>>,
-    /// nothing while nobody is looking
-    drawn: Mutex<Option<Arc<Drawn>>>,
-    tier: AtomicUsize,
+    tall_started: std::sync::Once,
+    /// when a quality last went down, of either picture
+    lowered: Mutex<Instant>,
     encoder: Mutex<Option<Encoder>>,
     pub measured: AtomicBool,
     pub muted: AtomicBool,
     black_since: Mutex<Option<Instant>>,
     hears_itself: Arc<AtomicBool>,
     status: Mutex<HashMap<Role, (bool, String)>>,
-    preview: tokio::sync::watch::Sender<(u64, Arc<Vec<u8>>)>,
-    /// when the window last asked for a preview picture
-    looked: Mutex<Option<Instant>>,
     sounds: Mutex<HashMap<PathBuf, Arc<Vec<f32>>>>,
     playing: AtomicU64,
     again: AtomicU64,
@@ -192,8 +274,8 @@ impl Engine {
         let engine = Arc::new(Self {
             overlay: Overlay::new(store.clone()),
             store,
-            stream: Arc::new(Stream::new()),
-            record: Arc::new(Stream::new()),
+            wide: View::new(false),
+            tall: View::new(true),
             epoch: Instant::now(),
             inputs,
             heard: ROLES.into_iter().chain((0..LINES.len()).map(Role::Line)).map(|r| (r, Meter::new())).collect(),
@@ -208,8 +290,8 @@ impl Engine {
             starting: Mutex::default(),
             on_air: Mutex::default(),
             prints: Mutex::default(),
-            drawn: Mutex::default(),
-            tier: AtomicUsize::new(2),
+            tall_started: std::sync::Once::new(),
+            lowered: Mutex::new(Instant::now()),
             encoder: Mutex::new(None),
             measured: AtomicBool::new(false),
             muted: AtomicBool::new(false),
@@ -217,8 +299,6 @@ impl Engine {
             // assumed until the computer's sound proves it leaves us out, so nothing leaks while it opens
             hears_itself: Arc::new(AtomicBool::new(true)),
             status: Mutex::new(HashMap::new()),
-            preview: tokio::sync::watch::channel(Default::default()).0,
-            looked: Mutex::new(None),
             sounds: Mutex::new(HashMap::new()),
             playing: AtomicU64::new(0),
             again: AtomicU64::new(0),
@@ -228,14 +308,15 @@ impl Engine {
             audio,
         });
         let out: app::AppSink = engine.audio.by_name("out").and_then(|e| e.downcast().ok()).expect("named above");
-        let (stream, record) = (engine.stream.clone(), engine.record.clone());
+        let outs = [&engine.wide, &engine.tall].map(|v| [v.stream.clone(), v.record.clone()]).concat();
         out.set_callbacks(
             app::AppSinkCallbacks::builder()
                 .new_sample(move |s| {
                     if let Some(b) = s.pull_sample().map_err(|_| gst::FlowError::Eos)?.buffer_owned() {
                         if let Some(at) = b.pts() {
-                            stream.audio(0, b.clone(), at);
-                            record.audio(0, b, at);
+                            for o in &outs {
+                                o.audio(0, b.clone(), at);
+                            }
                         }
                     }
                     Ok(gst::FlowSuccess::Ok)
@@ -253,11 +334,12 @@ impl Engine {
         spawn("quality", |e| {
             if let Some((encoder, tier)) = encoder::choose() {
                 *e.encoder.lock().unwrap() = Some(encoder);
-                e.tier.store(tier, Relaxed);
+                e.wide.tier.store(tier, Relaxed);
+                e.tall.tier.store(tier.saturating_sub(2).min(TALL.len() - 1), Relaxed);
             }
             e.measured.store(true, Relaxed);
         })?;
-        spawn("video", |e| e.video_loop())?;
+        spawn("video", |e| e.video_loop(&e.wide))?;
         spawn("overlay", |e| e.overlay_loop())?;
         for role in ROLES {
             let e = engine.clone();
@@ -271,8 +353,18 @@ impl Engine {
         self.epoch.elapsed().as_secs_f64()
     }
 
+    /// The quality of the wide picture, which is also what sources record in.
     pub fn tier(&self) -> Tier {
-        TIERS[self.tier.load(Relaxed)]
+        self.wide.tier()
+    }
+
+    fn views(&self) -> [&View; 2] {
+        [&self.wide, &self.tall]
+    }
+
+    /// Any stream or recording.
+    pub fn sending(&self) -> bool {
+        self.views().iter().any(|v| v.sending())
     }
 
     pub fn level(&self, role: Role) -> f32 {
@@ -295,7 +387,13 @@ impl Engine {
                 }
             });
         }
-        if s.advanced {
+        if s.vertical.on {
+            self.tall_started.call_once(|| {
+                let e = self.clone();
+                std::thread::spawn(move || e.video_loop(&e.tall));
+            });
+        }
+        if s.advanced || s.vertical.on {
             self.extras_started.call_once(|| {
                 for i in 0..EXTRA {
                     let e = self.clone();
@@ -318,9 +416,16 @@ impl Engine {
         }
     }
 
-    /// Everything visible in the scene on air and the one that comes next. Other scenes cost nothing.
-    fn needed<'a>(&self, s: &'a Settings) -> Vec<&'a Item> {
-        let busy = self.busy();
+    /// Everything visible in the vertical picture, the scene on air and the one that comes next. Other scenes cost nothing.
+    fn needed(&self, s: &Settings) -> Vec<Item> {
+        self.in_scenes(s).into_iter().cloned().chain(s.tall_items()).collect()
+    }
+
+    fn in_scenes<'a>(&self, s: &'a Settings) -> Vec<&'a Item> {
+        if !s.advanced {
+            return vec![];
+        }
+        let busy = self.wide.busy();
         let mut air = self.on_air.lock().unwrap();
         if !busy {
             *air = (s.scene.clone(), None); // nobody sees the switch, so there is nothing to wait for
@@ -341,7 +446,9 @@ impl Engine {
     fn extra_spec(&self, source: &Source, s: &Settings) -> Option<Spec> {
         let tier = self.tier();
         // One size for all scenes, so switching and small changes don't open it again
-        let widest = s.scenes.iter().flat_map(|c| &c.items).filter(|i| i.source == *source).map(|i| i.w).fold(0.0, f32::max);
+        // The vertical picture usually wants all of it, and trying out layouts must not make it blink for viewers either
+        let least = if s.tall_items().iter().any(|i| i.source == *source) { 1.0 } else { 0.0 };
+        let widest = s.scenes.iter().flat_map(|c| &c.items).filter(|i| i.source == *source).map(|i| i.w).fold(least, f32::max);
         let (w, h) = if widest > 0.5 { (tier.w, tier.h) } else { camera_size(tier, if widest > 0.25 { 50.0 } else { 25.0 }) };
         match source {
             Source::Camera { name } => Some(Spec::Camera { name: name.clone(), w, h, fps: tier.fps.min(30) }),
@@ -350,20 +457,30 @@ impl Engine {
         }
     }
 
+    /// The camera of simple mode, which has a slot of its own.
+    fn is_corner(source: &Source, s: &Settings) -> bool {
+        !s.advanced && matches!(source, Source::Camera { name } if *name == s.camera)
+    }
+
     /// Gives every extra source a slot, and keeps it there while it is needed. True when all of them fit.
     fn place(&self) -> bool {
         let _one = self.placing.lock().unwrap();
         let s = &*self.store.get();
+        let mut placed = self.placed.lock().unwrap().clone();
         let mut want: Vec<(Source, Spec)> = vec![];
-        if s.advanced && s.mode.is_some() && !self.closing.load(Relaxed) {
+        if s.mode.is_some() && !self.closing.load(Relaxed) {
             let main = self.main_spec(s);
-            for i in self.needed(s) {
-                if !Self::is_main(&i.source, main.as_ref()) && !want.iter().any(|w| w.0 == i.source) {
+            let mut scenes = self.in_scenes(s);
+            // what already runs goes first, and the vertical picture gets what the scenes leave
+            scenes.sort_by_key(|i| !placed.iter().flatten().any(|p| p.0 == i.source));
+            for i in scenes.into_iter().cloned().chain(s.tall_items()) {
+                if !Self::is_main(&i.source, main.as_ref()) && !Self::is_corner(&i.source, s) && !want.iter().any(|w| w.0 == i.source) {
                     want.extend(self.extra_spec(&i.source, s).map(|spec| (i.source.clone(), spec)));
                 }
             }
         }
-        let mut placed = self.placed.lock().unwrap();
+        let fit = want.len() <= EXTRA;
+        want.truncate(EXTRA);
         for slot in placed.iter_mut() {
             let same = slot.as_ref().and_then(|(source, _)| want.iter().position(|w| w.0 == *source));
             *slot = same.map(|i| want.swap_remove(i));
@@ -371,24 +488,23 @@ impl Engine {
         for slot in placed.iter_mut().filter(|p| p.is_none()) {
             *slot = want.pop();
         }
-        want.is_empty()
+        *self.placed.lock().unwrap() = placed;
+        fit
     }
 
     /// The newest picture of a source in a scene and its size, and the role that records it.
-    fn picture_of(&self, source: &Source, main: Option<&Spec>) -> (Option<Role>, Option<(gst::Buffer, (usize, usize))>) {
+    fn picture_of(&self, source: &Source, s: &Settings, main: Option<&Spec>) -> (Option<Role>, Option<(gst::Buffer, (usize, usize))>) {
         let tier = self.tier();
         let (role, pic, size) = if Self::is_main(source, main) {
             (main.map(|_| Role::Picture), self.main.fresh(), (tier.w, tier.h))
+        } else if Self::is_corner(source, s) {
+            let (pic, size) = self.cam.camera().unzip();
+            (Some(Role::Camera), pic, size.unwrap_or_default())
         } else {
             let placed = self.placed.lock().unwrap();
             let Some(i) = placed.iter().position(|p| p.as_ref().is_some_and(|p| p.0 == *source)) else { return (None, None) };
             let Some((_, spec)) = &placed[i] else { return (None, None) };
-            let size = match spec {
-                Spec::Camera { w, h, .. } => (*w, *h),
-                Spec::Screen { tier, .. } => (tier.w, tier.h),
-                _ => (0, 0),
-            };
-            (Some(Role::Extra(i)), self.extra[i].fresh_of(spec), size)
+            (Some(Role::Extra(i)), self.extra[i].fresh_of(spec), size_of(spec))
         };
         (role, pic.filter(|b| b.size() == mix::frame_len(size.0, size.1)).map(|b| (b, size)))
     }
@@ -410,7 +526,7 @@ impl Engine {
                 if !i.source.is_video() {
                     return self.prints.lock().unwrap().contains_key(&i.id);
                 }
-                let (role, pic) = self.picture_of(&i.source, main);
+                let (role, pic) = self.picture_of(&i.source, s, main);
                 let broken = role.is_none_or(|r| self.status.lock().unwrap().get(&r).is_some_and(|(ok, _)| !ok));
                 pic.is_some() || (broken && waited > Duration::from_secs(1)) // until then it may be about something older
             };
@@ -425,46 +541,54 @@ impl Engine {
     }
 
     /// Draws the pictures and texts of the scenes, once for each change.
-    fn print_items(&self, s: &Settings, tier: Tier) {
-        for i in self.needed(s).into_iter().filter(|i| !i.source.is_video()) {
-            let (_, (w, h)) = item_box(tier, i);
+    fn print_items(&self, s: &Settings) {
+        let (wide, tall) = (self.wide.tier(), self.tall.tier());
+        let items = self.in_scenes(s).into_iter().cloned().map(|i| (i, wide)).chain(s.tall_items().into_iter().map(|i| (i, tall)));
+        for (i, tier) in items.filter(|(i, _)| !i.source.is_video()) {
+            let (_, (w, h)) = item_box(tier, &i);
             let what = format!("{:?} {w}x{h}", i.source);
             if self.prints.lock().unwrap().get(&i.id).is_none_or(|p| p.0 != what) {
                 let layer = self.overlay.print(&i.source, w as u32, h as u32).map(|mut m| Arc::new(mix::take_layer(&mut m, (0, 0, w as u32, h as u32))));
                 self.prints.lock().unwrap().insert(i.id.clone(), (what, layer));
             }
         }
-        self.prints.lock().unwrap().retain(|id, _| s.scenes.iter().flat_map(|c| &c.items).any(|i| i.id == *id));
+        self.prints.lock().unwrap().retain(|id, _| s.scenes.iter().flat_map(|c| &c.items).chain(&s.vertical.items).any(|i| i.id == *id));
     }
 
     /// What lies under the overlay, bottom first.
-    fn parts(&self, tier: Tier) -> Vec<Part> {
-        let s = self.store.get();
-        let full = (tier.w, tier.h);
+    fn parts(&self, view: &View) -> Vec<Part> {
+        let (s, tier) = (self.store.get(), view.tier());
+        let main = self.main_spec(&s);
+        if view.tall {
+            return s.tall_items().iter().filter_map(|i| self.part(i, &s, main.as_ref(), tier)).collect();
+        }
         if !s.advanced {
+            let full = (tier.w, tier.h);
             let main = self.main.fresh().filter(|b| b.size() == mix::frame_len(tier.w, tier.h));
-            let cam = self.cam.fresh().map(|pic| {
+            let cam = self.cam.camera().filter(|_| s.camera_on).map(|(pic, from)| {
                 let size = camera_size(tier, s.camera_size);
                 let edge = (tier.w / 60) & !1;
                 let x = if s.camera_corner.ends_with("left") { edge } else { (tier.w - size.0 - edge) & !1 };
                 let y = if s.camera_corner.starts_with("top") { edge } else { (tier.h - size.1 - edge) & !1 };
-                Part::Video { pic, from: size, size, at: (x, y) }
+                Part::Video { pic, from, size, at: (x, y), crop: None }
             });
-            return main.map(|pic| Part::Video { pic, from: full, size: full, at: (0, 0) }).into_iter().chain(cam).collect();
+            return main.map(|pic| Part::Video { pic, from: full, size: full, at: (0, 0), crop: None }).into_iter().chain(cam).collect();
         }
         self.place();
-        let main = self.main_spec(&s);
         let Some(scene) = self.scene(&s, main.as_ref()) else { return vec![] };
-        let part = |i: &Item| {
-            let (at, size) = item_box(tier, i);
-            if i.source.is_video() {
-                let (pic, from) = self.picture_of(&i.source, main.as_ref()).1?;
-                return Some(Part::Video { pic, from, size, at });
-            }
-            let layer = self.prints.lock().unwrap().get(&i.id)?.1.clone()?;
-            Some(Part::Drawn { layer, at })
-        };
-        scene.items.iter().filter(|i| !i.hidden).filter_map(part).collect()
+        scene.items.iter().filter(|i| !i.hidden).filter_map(|i| self.part(i, &s, main.as_ref(), tier)).collect()
+    }
+
+    /// One item as it is now, or nothing while it has no picture.
+    fn part(&self, i: &Item, s: &Settings, main: Option<&Spec>, tier: Tier) -> Option<Part> {
+        let (at, size) = item_box(tier, i);
+        if i.source.is_video() {
+            let (pic, from) = self.picture_of(&i.source, s, main).1?;
+            let crop = is_tall(tier).then_some(Crop { part: i.part, blur: i.blur });
+            return Some(Part::Video { pic, from, size, at, crop });
+        }
+        let layer = self.prints.lock().unwrap().get(&i.id)?.1.clone()?;
+        Some(Part::Drawn { layer, at })
     }
 
     /// What each role should be recording right now.
@@ -485,7 +609,7 @@ impl Engine {
                 if s.advanced || !s.camera_on || s.camera.is_empty() || mode == Mode::Me || (mode == Mode::Console && s.camera == s.card) {
                     return None;
                 }
-                let (w, h) = camera_size(tier, s.camera_size);
+                let (w, h) = if s.vertical.on { (tier.w, tier.h) } else { camera_size(tier, s.camera_size) };
                 Some(Spec::Camera { name: s.camera.clone(), w, h, fps: tier.fps.min(30) })
             }
             Role::Mic => Some(Spec::Mic { name: s.mic.clone(), clean: s.clean_mic, hear: s.hear_mic && !self.monitor_leaks(s) }),
@@ -507,13 +631,15 @@ impl Engine {
     /// Ends the stream and lets go of every source, so e.g. the phone's "do not disturb" is switched back.
     #[cfg_attr(not(feature = "window"), allow(dead_code))]
     pub fn shut_down(&self) {
-        self.stream.stop();
-        self.record.stop();
+        for v in self.views() {
+            v.stream.stop();
+            v.record.stop();
+        }
         self.closing.store(true, Relaxed);
         let begun = Instant::now();
         // a recording gets more time, to finish its file on a slow disk
         while (self.open.load(Relaxed) > 0 && begun.elapsed().as_secs() < 3)
-            || (self.record.open.load(Relaxed) > 0 && begun.elapsed().as_secs() < 10)
+            || (self.views().iter().any(|v| v.record.open.load(Relaxed) > 0) && begun.elapsed().as_secs() < 10)
         {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -699,7 +825,7 @@ impl Engine {
             pipeline.use_clock(Some(&gst::SystemClock::obtain()));
             let src: app::AppSrc = pipeline.by_name(input).and_then(|e| e.downcast().ok()).expect("named above");
             let out: app::AppSink = pipeline.by_name("out").and_then(|e| e.downcast().ok()).expect("named above");
-            let (record, zero, n) = (self.record.clone(), self.audio.base_time().unwrap_or_default(), tracks.len() + 1);
+            let (record, zero, n) = (self.wide.record.clone(), self.audio.base_time().unwrap_or_default(), tracks.len() + 1);
             out.set_callbacks(
                 app::AppSinkCallbacks::builder()
                     .new_sample(move |s| {
@@ -803,15 +929,18 @@ impl Engine {
     }
 
     fn overlay_loop(self: &Arc<Self>) {
-        let mut map: Option<Pixmap> = None;
-        // the last backdrop as a video frame, made once
-        let mut kept: Option<(Arc<Pixmap>, usize, Arc<Vec<u8>>)> = None;
+        struct Desk {
+            map: Option<Pixmap>,
+            /// the last backdrop as a video frame, made once
+            kept: Option<(Arc<Pixmap>, usize, Arc<Vec<u8>>)>,
+        }
+        let mut desks = [const { Desk { map: None, kept: None } }; 2];
         loop {
             let tier = self.tier();
             // Overlays at half the rate look fine and cost half; 15 a second on slow computers
             let fps = if tier.h >= 1080 { 30 } else { 15 };
             let start = Instant::now();
-            if self.busy() {
+            if self.views().iter().any(|v| v.busy()) {
                 let s = self.store.get();
                 if let Some((alert, hold)) = self.overlay.next_alert(self.now()) {
                     let k = s.alerts.kinds[alert.kind].clone();
@@ -822,65 +951,50 @@ impl Engine {
                         });
                     }
                 }
-                if s.advanced {
-                    self.print_items(&s, tier);
+                if s.advanced || s.vertical.on {
+                    self.print_items(&s);
                 }
-                if map.as_ref().is_none_or(|m| m.width() as usize != tier.w) {
-                    map = Pixmap::new(tier.w as u32, tier.h as u32);
+            }
+            // one moment for both, so everything moves at the same speed
+            let now = self.now();
+            for (view, desk) in self.views().into_iter().zip(&mut desks) {
+                if !view.busy() {
+                    *view.drawn.lock().unwrap() = None;
+                    continue;
                 }
-                if let Some(m) = &mut map {
-                    let (back, areas) = self.overlay.draw(m, self.now(), self.voice(&s));
-                    if let Some(p) = back.as_ref().filter(|p| !kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.0, p) && k.1 == tier.w)) {
-                        kept = Some((p.clone(), tier.w, Arc::new(mix::still(p, tier.w, tier.h))));
-                    }
-                    let back = back.and(kept.as_ref().map(|k| k.2.clone()));
-                    let layers = areas.into_iter().map(|a| mix::take_layer(m, a)).collect();
-                    *self.drawn.lock().unwrap() = Some(Arc::new(Drawn { back, layers }));
+                let (s, tier) = (self.store.get(), view.tier());
+                if desk.map.as_ref().is_none_or(|m| m.width() as usize != tier.w) {
+                    desk.map = Pixmap::new(tier.w as u32, tier.h as u32);
                 }
-            } else {
-                *self.drawn.lock().unwrap() = None;
+                let Some(m) = &mut desk.map else { continue };
+                let (back, areas) = self.overlay.draw(m, now, self.voice(&s));
+                if let Some(p) = back.as_ref().filter(|p| !desk.kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.0, p) && k.1 == tier.w)) {
+                    desk.kept = Some((p.clone(), tier.w, Arc::new(mix::still(p, tier.w, tier.h))));
+                }
+                let back = back.and(desk.kept.as_ref().map(|k| k.2.clone()));
+                let layers = areas.into_iter().map(|a| mix::take_layer(m, a)).collect();
+                *view.drawn.lock().unwrap() = Some(Arc::new(Drawn { back, layers }));
             }
             std::thread::sleep(Duration::from_millis(1000 / fps).saturating_sub(start.elapsed()).max(Duration::from_millis(5)));
         }
     }
 
-    /// Somebody is looking: the stream, a recording, or the preview.
-    fn busy(&self) -> bool {
-        self.sending() || self.looking()
-    }
-
-    /// Live or recording.
-    pub fn sending(&self) -> bool {
-        self.stream.on() || self.record.on()
-    }
-
-    fn looking(&self) -> bool {
-        self.looked.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-    }
-
-    /// Numbered preview pictures. They are only made while someone keeps asking.
-    pub fn watch(&self) -> tokio::sync::watch::Receiver<(u64, Arc<Vec<u8>>)> {
-        *self.looked.lock().unwrap() = Some(Instant::now());
-        self.preview.subscribe()
-    }
-
-    fn video_loop(self: &Arc<Self>) {
+    fn video_loop(&self, view: &View) {
         let clock = gst::SystemClock::obtain();
         let mut next = Instant::now();
         let mut previewed = Instant::now();
         let mut shrinker: Option<mix::Shrinker> = None;
         let mut last = None;
         let (mut frames, mut late, mut counted) = (0u32, 0u32, Instant::now());
-        let mut lowered = Instant::now();
         loop {
-            if !self.busy() {
+            if !view.busy() {
                 std::thread::sleep(Duration::from_millis(100));
                 next = Instant::now();
                 continue;
             }
-            let tier = self.tier();
-            let on = self.sending();
-            let slow = tier.h < 1080;
+            let tier = view.tier();
+            let on = view.sending();
+            let slow = view.tall || tier.h < 1080;
             let step = Duration::from_nanos(1_000_000_000 / if on { tier.fps as u64 } else if slow { 10 } else { 30 });
             next += step;
             let now = Instant::now();
@@ -894,15 +1008,15 @@ impl Engine {
                 next = now;
             }
             let at = clock.time().checked_sub(self.audio.base_time().unwrap_or_default());
-            let frame = self.mix(tier);
-            let want = self.looking()
+            let frame = self.mix(view, tier);
+            let want = view.looking()
                 && previewed.elapsed() >= Duration::from_millis(if slow && on { 250 } else if slow { 90 } else if on { 60 } else { 30 });
             if want {
                 previewed = Instant::now();
                 // sharper on computers that have time to spare
-                let size = (tier.w, tier.h, if slow { 640.min(tier.w) } else { 960 });
+                let size = (tier.w, tier.h, if view.tall { 360 } else if slow { 640.min(tier.w) } else { 960 });
                 if shrinker.as_ref().is_none_or(|s| s.size != size) {
-                    let out = self.preview.clone();
+                    let out = view.preview.clone();
                     shrinker = mix::Shrinker::new(size, move |jpeg| out.send_modify(|p| *p = (p.0 + 1, Arc::new(jpeg))));
                     last = None;
                 }
@@ -916,31 +1030,29 @@ impl Engine {
                 last = this;
             }
             if let (true, Some(at)) = (on, at) {
-                self.stream.video(frame.clone(), at, tier);
-                self.record.video(frame, at, tier);
+                view.stream.video(frame.clone(), at, tier);
+                view.record.video(frame, at, tier);
             }
             frames += 1;
             if counted.elapsed() > Duration::from_secs(5) {
                 // Too slow for this quality: go one step down, so it stays smooth
-                let choking = self.stream.choking.swap(false, Relaxed) | self.record.choking.swap(false, Relaxed);
+                let choking = view.stream.choking.swap(false, Relaxed) | view.record.choking.swap(false, Relaxed);
                 let overloaded = on && (late * 5 > frames || choking);
-                let i = self.tier.load(Relaxed);
-                if overloaded && i + 1 < TIERS.len() && lowered.elapsed() > Duration::from_secs(20) {
-                    println!("this computer can't keep up: {}p{} now", TIERS[i + 1].h, TIERS[i + 1].fps);
-                    self.tier.store(i + 1, Relaxed);
-                    self.stream.restart();
-                    self.record.restart();
-                    lowered = Instant::now();
+                let mut lowered = self.lowered.lock().unwrap();
+                if overloaded && lowered.elapsed() > Duration::from_secs(20) {
+                    // the vertical picture gives way first
+                    let _ = (self.tall.sending() && self.tall.lower()) || view.lower();
+                    *lowered = Instant::now();
                 }
                 (frames, late, counted) = (0, 0, Instant::now());
             }
         }
     }
 
-    fn mix(&self, tier: Tier) -> gst::Buffer {
+    fn mix(&self, view: &View, tier: Tier) -> gst::Buffer {
         let (w, h) = (tier.w, tier.h);
-        let drawn = self.drawn.lock().unwrap().clone();
-        if drawn.is_none() && (self.overlay.screen() != Screen::None || self.store.get().advanced) {
+        let drawn = view.drawn.lock().unwrap().clone();
+        if drawn.is_none() && (view.tall || self.overlay.screen() != Screen::None || self.store.get().advanced) {
             // just went live and "Starting soon", or a picture that covers something, is not drawn yet: no glimpse of the game
             return gst::Buffer::from_mut_slice(mix::black(w, h));
         }
@@ -949,13 +1061,13 @@ impl Engine {
         // made for another size, a moment before the quality changed? then black is better than a glimpse of the game
         let back = drawn.back.as_ref().map(|b| if b.len() == mix::frame_len(w, h) { b.to_vec() } else { mix::black(w, h) });
         let covered = back.is_some();
-        let mut parts = if covered { vec![] } else { self.parts(tier) };
+        let mut parts = if covered { vec![] } else { self.parts(view) };
         // whatever lies under a picture that fills the frame is never seen
-        if let Some(i) = parts.iter().rposition(|p| matches!(p, Part::Video { from, size, .. } if *size == (w, h) && from == size)) {
+        if let Some(i) = parts.iter().rposition(|p| matches!(p, Part::Video { size, .. } if *size == (w, h))) {
             parts.drain(..i);
         }
         let ground = match parts.first() {
-            Some(Part::Video { pic, from, size, .. }) if *size == (w, h) && from == size => Some(pic.clone()),
+            Some(Part::Video { pic, from, size, crop: None, .. }) if *size == (w, h) && from == size => Some(pic.clone()),
             _ => None,
         };
         if let (Some(pic), 1, true) = (&ground, parts.len(), layer.is_empty()) {
@@ -967,9 +1079,14 @@ impl Engine {
         });
         for part in &parts[usize::from(ground.is_some())..] {
             match part {
-                Part::Video { pic, from, size, at } => {
+                Part::Video { pic, from, size, at, crop } => {
                     let Ok(map) = pic.map_readable() else { continue };
-                    if from == size {
+                    if let Some(Crop { part, blur }) = crop {
+                        let place = mix::cover(*from, *size, *part);
+                        let (piece, from) = (mix::cut(&map, *from, place), (place.2, place.3));
+                        let fit = if *blur { mix::blur } else { mix::shrink };
+                        mix::paste(&mut frame, w, h, &fit(&piece, from, *size), size.0, size.1, at.0, at.1);
+                    } else if from == size {
                         mix::paste(&mut frame, w, h, &map, size.0, size.1, at.0, at.1);
                     } else {
                         mix::paste(&mut frame, w, h, &mix::shrink(&map, *from, *size), size.0, size.1, at.0, at.1);
@@ -984,8 +1101,8 @@ impl Engine {
         gst::Buffer::from_mut_slice(frame)
     }
 
-    /// Starts streaming to a site, or recording to a folder.
-    pub fn send(self: &Arc<Self>, mut target: Target) -> Result<(), String> {
+    /// Starts streaming the wide or the vertical picture to a site, or recording it to a folder.
+    pub fn send(self: &Arc<Self>, tall: bool, mut target: Target) -> Result<(), String> {
         if !self.measured.load(Relaxed) {
             return Err("Still checking what this computer can do. Try again in a few seconds.".into());
         }
@@ -995,16 +1112,17 @@ impl Engine {
             self.overlay.keep_alerts(|_| false); // viewers must not see left-over tests or yesterday's follows
         }
         let mut tracks = None;
-        if let Target::Folder(_, titles) = &mut target {
-            if s.mixing && s.split_tracks {
+        if let Target::Folder(_, _, titles) = &mut target {
+            if !tall && s.mixing && s.split_tracks {
                 let (own, names) = self.split(&s)?;
                 (tracks, *titles) = (Some(own), names);
             }
         }
-        let to = if matches!(target, Target::Site(_)) { &self.stream } else { &self.record };
+        let view = self.views()[usize::from(tall)];
+        let to = if matches!(target, Target::Site(_)) { &view.stream } else { &view.record };
         to.start(target, move || {
             let _until_the_end = &tracks;
-            e.encoder.lock().unwrap().map(|enc| (enc, e.tier()))
+            e.encoder.lock().unwrap().map(|enc| (enc, e.views()[usize::from(tall)].tier()))
         });
         Ok(())
     }
@@ -1036,7 +1154,7 @@ impl Engine {
             });
         }
         let a = &self.store.get().alerts;
-        if a.on && a.kinds.get(alert.kind).is_some_and(|k| k.on) && self.busy() {
+        if a.on && a.kinds.get(alert.kind).is_some_and(|k| k.on) && self.views().iter().any(|v| v.busy()) {
             self.overlay.alert(alert);
         }
     }
@@ -1128,7 +1246,7 @@ impl Engine {
         let mut out = vec![];
         let screen = self.overlay.screen();
         let ready = |r: Role| self.status.lock().unwrap().get(&r).is_some_and(|(ok, m)| *ok && m.is_empty());
-        if s.advanced && !self.place() {
+        if !self.place() {
             out.push(format!("Too many cameras and windows at once: {EXTRA} besides the main picture is the most."));
         }
         if s.hear_mic && self.monitor_leaks(&s) {
@@ -1199,10 +1317,14 @@ pub fn camera_size(tier: Tier, percent: f32) -> (usize, usize) {
     (w, (w * 9 / 16) & !1)
 }
 
+fn is_tall(tier: Tier) -> bool {
+    tier.h > tier.w
+}
+
 /// Where an item goes in pixels, as (place, size), always inside the frame.
 fn item_box(tier: Tier, i: &Item) -> ((usize, usize), (usize, usize)) {
     let even = |part: f32, of: usize| ((part * of as f32) as usize & !1).clamp(2, of);
-    let (w, h) = match (i.source.is_video(), i.w >= 0.99) {
+    let (w, h) = match (i.source.is_video() && !is_tall(tier), i.w >= 0.99) {
         (true, true) => (tier.w, tier.h),
         (true, false) => camera_size(tier, i.w * 100.0),
         _ => (even(i.w, tier.w), even(i.h, tier.h)),
@@ -1279,7 +1401,7 @@ mod tests {
 
     #[test]
     fn scene_items_never_leave_the_frame() {
-        for t in TIERS {
+        for t in TIERS.into_iter().chain(TALL) {
             for source in [Source::Main, Source::Text { text: "x".into(), color: "#ffffff".into() }] {
                 for (x, w) in [(0.0, 1.0), (0.95, 0.05), (0.333, 0.667), (0.02, 0.98), (0.5, 0.5)] {
                     let i = Item { source: source.clone(), x, y: x, w, h: w, ..Item::default() };

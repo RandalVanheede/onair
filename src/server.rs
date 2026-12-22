@@ -1,7 +1,7 @@
 //! The app's own pages and buttons, served to its window on this computer, and the optional phone remote.
 use crate::engine::{Engine, Role, decode};
 use crate::overlay::Screen;
-use crate::settings::{Emote, Item, Mode, Settings, Site, Source, command_of, default_shortcuts, is_token, random_key, safe_name};
+use crate::settings::{Emote, Item, Mode, Settings, Site, Source, Vertical, address, command_of, default_shortcuts, is_token, random_key, safe_name};
 use crate::sources;
 use crate::sprite::{Sprite, remove_background};
 use crate::stream::Target;
@@ -188,10 +188,12 @@ async fn state(State(app): Shared) -> Json<Value> {
     for secret in ["portal_token", "portal_tokens", "remote_key", "stream_key", "tip_token"] {
         shown.as_object_mut().map(|o| o.remove(secret));
     }
+    shown["vertical"].as_object_mut().map(|o| o.remove("stream_key"));
     Json(json!({
         "settings": shown,
-        "stream": e.stream.status(),
-        "record": e.record.status(),
+        "stream": e.wide.stream.status(),
+        "record": e.wide.record.status(),
+        "tall": {"stream": e.tall.stream.status(), "record": e.tall.record.status(), "has_key": !s.vertical.stream_key.is_empty()},
         "record_dir": record_dir(&app),
         "has_key": !s.stream_key.is_empty(),
         "keys_everywhere": *app.keys.everywhere.lock().unwrap(),
@@ -248,6 +250,12 @@ async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
     if let Some(p) = patch.as_object_mut().filter(|_| moved) {
         p.entry("stream_key").or_insert("".into());
     }
+    let v = &s.vertical;
+    let moved = patch.pointer("/vertical/site").is_some_and(|x| *x != json!(v.site))
+        || (!v.server.is_empty() && patch.pointer("/vertical/server").is_some_and(|x| x.as_str().map(str::trim) != Some(v.server.as_str())));
+    if let Some(p) = patch.get_mut("vertical").and_then(Value::as_object_mut).filter(|_| moved) {
+        p.entry("stream_key").or_insert("".into());
+    }
     if patch.get("tip_token").and_then(Value::as_str).is_some_and(|t| !is_token(t.trim())) {
         return Err(Oops::from("That is not a Socket API token. It has only letters, digits, dots and dashes.".to_string()));
     }
@@ -267,26 +275,52 @@ async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
     }
     app.engine.start_extras();
     app.engine.volumes();
+    vertical_changed(&app, v, &now.vertical);
     app.remote.notify_one();
     ok()
 }
 
-fn scene_files(s: &Settings) -> impl Iterator<Item = &String> {
-    s.scenes.iter().flat_map(|c| &c.items).filter_map(|i| if let Source::Picture { file } = &i.source { Some(file) } else { None })
+/// Starts and stops the vertical outputs when they are switched on or off in the middle of a stream or recording.
+fn vertical_changed(app: &App, old: &Vertical, new: &Vertical) {
+    let (wide, tall) = (&app.engine.wide, &app.engine.tall);
+    let to = |v: &Vertical| (v.on && v.live).then(|| address(v.site, &v.server, &v.stream_key).ok()).flatten();
+    if to(old) != to(new) {
+        tall.stream.stop();
+        if let (Some(url), true, false) = (to(new), wide.stream.on(), app.testing.load(std::sync::atomic::Ordering::Relaxed)) {
+            let _ = app.engine.send(true, Target::Site(url)); // only refuses before the first stream
+        }
+    }
+    let file = |v: &Vertical| v.on && v.record;
+    if file(old) != file(new) {
+        tall.record.stop();
+        if file(new) && wide.record.on() {
+            let _ = app.engine.send(true, vertical_file(app));
+        }
+    }
 }
 
-/// Puts an uploaded picture in a scene. `ratio` is its width divided by its height.
+fn vertical_file(app: &App) -> Target {
+    Target::Folder(record_dir(app), " vertical", vec![])
+}
+
+fn scene_files(s: &Settings) -> impl Iterator<Item = &String> {
+    s.scenes.iter().flat_map(|c| &c.items).chain(&s.vertical.items).filter_map(|i| if let Source::Picture { file } = &i.source { Some(file) } else { None })
+}
+
+/// Puts an uploaded picture in a scene, or in the "vertical" picture. `ratio` is its width divided by its height.
 async fn add_scene_picture(State(app): Shared, Path(scene): Path<String>, Query(shape): Query<Shape>, raw: Bytes) -> Answer {
     let file = store_picture(&app, raw, false).await?;
     let ratio = if shape.ratio.is_finite() && shape.ratio > 0.0 { shape.ratio } else { 1.0 };
-    // as parts of a 16:9 picture, at most a third of it
-    let (w, h) = (ratio * 9.0 / 16.0, 1.0);
+    let tall = scene == "vertical";
+    // as parts of the whole picture, at most a third of it
+    let (w, h) = (ratio * if tall { 16.0 / 9.0 } else { 9.0 / 16.0 }, 1.0);
     let k = 0.33 / f32::max(w, h);
     let item = Item { source: Source::Picture { file: file.clone() }, x: 0.33, y: 0.33, w: w * k, h: h * k, ..Item::default() };
     let mut found = false;
     let done = app.engine.store.change(|s| {
-        if let Some(c) = s.scenes.iter_mut().find(|c| c.id == scene && c.items.len() < 20) {
-            c.items.push(item);
+        let items = if tall { Some(&mut s.vertical.items) } else { s.scenes.iter_mut().find(|c| c.id == scene).map(|c| &mut c.items) };
+        if let Some(items) = items.filter(|i| i.len() < 20) {
+            items.push(item);
             found = true;
         }
     });
@@ -307,12 +341,15 @@ struct Shape {
 struct Seen {
     #[serde(default)]
     n: u64,
+    /// the vertical picture
+    #[serde(default)]
+    tall: bool,
 }
 
 /// The next small JPEG after number `n`, or nothing when the picture stays the same.
 /// One whole picture per request: an endless stream of them got stuck halfway a picture on a Mac.
 async fn preview(State(app): Shared, Query(seen): Query<Seen>) -> Response {
-    let mut watch = app.engine.watch();
+    let mut watch = if seen.tall { &app.engine.tall } else { &app.engine.wide }.watch();
     let next = watch.wait_for(|p| p.0 != 0 && p.0 != seen.n);
     let Ok(Ok((n, jpeg))) = tokio::time::timeout(std::time::Duration::from_secs(1), next).await.map(|r| r.map(|p| p.clone())) else {
         return StatusCode::NO_CONTENT.into_response();
@@ -383,12 +420,21 @@ fn record_dir(app: &App) -> std::path::PathBuf {
 
 async fn record(State(app): Shared, Path(what): Path<String>) -> Answer {
     match what.as_str() {
-        "stop" => app.engine.record.stop(),
-        "start" if app.engine.record.on() => {}
+        "stop" => {
+            app.engine.wide.record.stop();
+            app.engine.tall.record.stop();
+        }
+        "start" if app.engine.wide.record.on() => {}
         "start" if app.engine.store.get().mode.is_none() => {
             return Err(Oops::from("First choose what you want to show.".to_string()));
         }
-        "start" => app.engine.send(Target::Folder(record_dir(&app), vec![]))?,
+        "start" => {
+            app.engine.send(false, Target::Folder(record_dir(&app), "", vec![]))?;
+            let v = &app.engine.store.get().vertical;
+            if v.on && v.record && !app.engine.tall.record.on() {
+                app.engine.send(true, vertical_file(&app))?;
+            }
+        }
         _ => return Err(missing()),
     }
     ok()
@@ -438,7 +484,7 @@ async fn press(app: Arc<App>, action: &str) -> Answer {
     match action {
         "go_live" => live(me(), Path("start".into())).await,
         "end_stream" => live(me(), Path("stop".into())).await,
-        "record" => record(me(), Path(if app.engine.record.on() { "stop" } else { "start" }.into())).await,
+        "record" => record(me(), Path(if app.engine.wide.record.on() || app.engine.tall.record.on() { "stop" } else { "start" }.into())).await,
         "mute" => mute(me(), Path(!app.engine.muted.load(std::sync::atomic::Ordering::Relaxed))).await,
         "mute_game" => {
             let input = if s.mode == Some(Mode::Game) { "computer" } else { "sound" };
@@ -469,12 +515,13 @@ async fn live(State(app): Shared, Path(what): Path<String>) -> Answer {
     match what.as_str() {
         "stop" => {
             app.ends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            app.engine.stream.stop();
+            app.engine.wide.stream.stop();
+            app.engine.tall.stream.stop();
         }
         "start" | "test" => {
             let ends = app.ends.load(std::sync::atomic::Ordering::Relaxed);
             // a second click must not relabel the stream that is running
-            if app.engine.stream.on() {
+            if app.engine.wide.stream.on() {
                 return ok();
             }
             let s = app.engine.store.get();
@@ -484,6 +531,12 @@ async fn live(State(app): Shared, Path(what): Path<String>) -> Answer {
             if s.site != Site::Twitch && what == "test" {
                 return Err(Oops::from("Only Twitch can test without viewers. Record instead.".to_string()));
             }
+            // a test is for nobody's eyes, and the other site has viewers. Asked first, so it never goes missing unnoticed
+            let tall = |v: &Vertical| -> Result<Option<String>, String> {
+                let wanted = what == "start" && v.on && v.live;
+                wanted.then(|| address(v.site, &v.server, &v.stream_key).map_err(|e| format!("The vertical stream: {e}"))).transpose()
+            };
+            tall(&s.vertical)?;
             // ONAIR_RTMP is for trying the app against a local server
             let url = match std::env::var("ONAIR_RTMP") {
                 Ok(url) => url,
@@ -494,8 +547,13 @@ async fn live(State(app): Shared, Path(what): Path<String>) -> Answer {
             if app.ends.load(std::sync::atomic::Ordering::Relaxed) != ends {
                 return ok();
             }
-            app.engine.send(Target::Site(url))?;
+            let tall = tall(&app.engine.store.get().vertical)?; // may have changed while Twitch was answering
+            // before it starts: a setting saved right now must not take a test for the real thing
             app.testing.store(what == "test", std::sync::atomic::Ordering::Relaxed);
+            app.engine.send(false, Target::Site(url))?;
+            if let Some(url) = tall.filter(|_| !app.engine.tall.stream.on()) {
+                app.engine.send(true, Target::Site(url))?;
+            }
         }
         _ => return Err(missing()),
     }
@@ -799,8 +857,11 @@ async fn remote_guard(State(app): Shared, r: Request, next: Next) -> Response {
 
 async fn remote_state(State(app): Shared) -> Json<Value> {
     let s = app.engine.store.get();
+    let (wide, tall) = (&app.engine.wide.stream, &app.engine.tall.stream);
+    // never "off" while viewers still see the vertical picture
+    let stream = if wide.on() || !tall.on() { wide } else { tall }.status();
     let emotes: Vec<Value> = s.emotes.list.iter().map(|e| json!({"file": e.file, "name": e.name})).collect();
-    Json(json!({"emotes": emotes, "screen": app.engine.overlay.screen(), "stream": app.engine.stream.status(),
+    Json(json!({"emotes": emotes, "screen": app.engine.overlay.screen(), "stream": stream,
                 "muted": app.engine.muted.load(std::sync::atomic::Ordering::Relaxed)}))
 }
 

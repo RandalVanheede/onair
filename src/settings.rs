@@ -107,6 +107,8 @@ pub struct Settings {
     pub stream_key: String,
     /// Streamlabs' "Socket API Token"; with it, tips become alerts
     pub tip_token: String,
+    /// a second picture, higher than it is wide
+    pub vertical: Vertical,
     pub remote_on: bool,
     pub remote_key: String,
     pub link_key: String,
@@ -160,6 +162,7 @@ impl Default for Settings {
             server: String::new(),
             stream_key: String::new(),
             tip_token: String::new(),
+            vertical: Vertical::default(),
             remote_on: false,
             remote_key: random_key(),
             link_key: random_key(),
@@ -177,6 +180,53 @@ pub struct Scene {
     pub items: Vec<Item>,
 }
 
+/// The vertical picture: what is in it, and where it goes. Its avatar, emotes and so on are those of the wide one.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Vertical {
+    pub on: bool,
+    /// the first lies at the bottom. Here a video fills its box and loses what sticks out, and a camera without
+    /// a name is the one from the simple settings
+    // shortcut: one layout for all scenes, give each scene its own when someone switches scenes a lot
+    pub items: Vec<Item>,
+    pub avatar: bool,
+    pub emotes: bool,
+    pub alerts: bool,
+    pub bar: bool,
+    /// recordings get a vertical file too
+    pub record: bool,
+    /// streams go to this site too
+    pub live: bool,
+    pub site: Site,
+    pub server: String,
+    pub stream_key: String,
+}
+
+impl Default for Vertical {
+    fn default() -> Self {
+        // the whole game in the middle over a blurred one, and the camera just above it
+        let part = 0.3125; // about as high as 16:9 is at full width, and whole pixels
+        let y = (1.0 - part) / 2.0;
+        Self {
+            on: false,
+            items: vec![
+                Item { blur: true, ..Item::default() },
+                Item { y, h: part, ..Item::default() },
+                Item { source: Source::Camera { name: String::new() }, y: y - part, h: part, ..Item::default() },
+            ],
+            avatar: true,
+            emotes: true,
+            alerts: true,
+            bar: true,
+            record: true,
+            live: false,
+            site: Site::Youtube,
+            server: String::new(),
+            stream_key: String::new(),
+        }
+    }
+}
+
 /// Something in a scene. Place and size are parts of the picture, 0 to 1.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -188,11 +238,15 @@ pub struct Item {
     pub w: f32,
     pub h: f32,
     pub hidden: bool,
+    /// only in the vertical picture: which part to keep when the sides don't fit, 0 = left or top, 1 = right or bottom
+    pub part: f32,
+    /// only in the vertical picture: a blurred video, to lie behind another
+    pub blur: bool,
 }
 
 impl Default for Item {
     fn default() -> Self {
-        Self { id: String::new(), source: Source::Main, x: 0.0, y: 0.0, w: 1.0, h: 1.0, hidden: false }
+        Self { id: String::new(), source: Source::Main, x: 0.0, y: 0.0, w: 1.0, h: 1.0, hidden: false, part: 0.5, blur: false }
     }
 }
 
@@ -445,6 +499,23 @@ pub fn random_key() -> String {
     Alphanumeric.sample_string(&mut rand::rng(), 24)
 }
 
+/// `tall`: in the vertical picture a video may have any shape, and the camera needs no name.
+fn clean_items(items: &mut Vec<Item>, unique: &mut impl FnMut(&mut String), tall: bool) {
+    items.retain_mut(|i| i.source.clean() || (tall && matches!(i.source, Source::Camera { .. })));
+    items.truncate(20);
+    for i in items {
+        unique(&mut i.id);
+        clamp(&mut i.w, 0.05, 1.0);
+        clamp(&mut i.h, 0.02, 1.0);
+        clamp(&mut i.part, 0.0, 1.0);
+        if i.source.is_video() && !tall {
+            i.h = i.w; // every video is 16:9, like the picture itself
+        }
+        clamp(&mut i.x, 0.0, 1.0 - i.w);
+        clamp(&mut i.y, 0.0, 1.0 - i.h);
+    }
+}
+
 fn one_of(v: &mut String, allowed: &[&str]) {
     if !allowed.contains(&v.as_str()) {
         *v = allowed[0].into();
@@ -470,6 +541,19 @@ pub fn command_of(text: &str) -> String {
     text.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(25).collect()
 }
 
+/// Where to stream, secret key included: never log or show it.
+pub fn address(site: Site, server: &str, key: &str) -> Result<String, String> {
+    let server = if site == Site::Youtube { "rtmps://a.rtmps.youtube.com:443/live2" } else { server.trim_end_matches('/') };
+    let host = server.strip_prefix("rtmps://").or(server.strip_prefix("rtmp://")).unwrap_or_default();
+    if !host.split_once('/').is_some_and(|(h, app)| !h.is_empty() && !app.is_empty()) || host.contains(char::is_whitespace) {
+        return Err("The server address has to look like rtmps://example.com/app. Copy it from your streaming site.".into());
+    }
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        return Err("Copy the stream key from your streaming site first.".into());
+    }
+    Ok(format!("{server}/{key}"))
+}
+
 impl Settings {
     /// Nothing while the mixer page is off, so simple mode never has a mute or filter nobody can see.
     pub fn strip(&self, input: &str) -> Option<&Strip> {
@@ -478,15 +562,27 @@ impl Settings {
 
     /// Where to stream when that isn't Twitch, secret key included: never log or show it.
     pub fn address(&self) -> Result<String, String> {
-        let server = if self.site == Site::Youtube { "rtmps://a.rtmps.youtube.com:443/live2" } else { self.server.trim_end_matches('/') };
-        let host = server.strip_prefix("rtmps://").or(server.strip_prefix("rtmp://")).unwrap_or_default();
-        if !host.split_once('/').is_some_and(|(h, app)| !h.is_empty() && !app.is_empty()) || host.contains(char::is_whitespace) {
-            return Err("The server address has to look like rtmps://example.com/app. Copy it from your streaming site.".into());
+        address(self.site, &self.server, &self.stream_key)
+    }
+
+    /// What is in the vertical picture now, with the camera's name filled in.
+    pub fn tall_items(&self) -> Vec<Item> {
+        if !self.vertical.on {
+            return vec![];
         }
-        if self.stream_key.is_empty() || self.stream_key.contains(char::is_whitespace) {
-            return Err("Copy the stream key from your streaming site first, under More.".into());
-        }
-        Ok(format!("{server}/{}", self.stream_key))
+        let mut items = self.vertical.items.clone();
+        items.retain_mut(|i| {
+            if let Source::Camera { name } = &mut i.source {
+                if name.is_empty() {
+                    *name = self.camera.clone();
+                }
+                // "Hide my camera" hides it everywhere
+                let off = !self.advanced && !self.camera_on && self.mode != Some(Mode::Me) && *name == self.camera;
+                return !i.hidden && !name.is_empty() && !off;
+            }
+            !i.hidden
+        });
+        items
     }
 
     fn clean_scenes(&mut self) {
@@ -515,23 +611,13 @@ impl Settings {
             if scene.name.is_empty() {
                 scene.name = "Scene".into();
             }
-            scene.items.retain_mut(|i| i.source.clean());
-            scene.items.truncate(20);
-            for i in &mut scene.items {
-                unique(&mut i.id);
-                clamp(&mut i.w, 0.05, 1.0);
-                clamp(&mut i.h, 0.02, 1.0);
-                if i.source.is_video() {
-                    i.h = i.w; // every video is 16:9, like the picture itself
-                }
-                clamp(&mut i.x, 0.0, 1.0 - i.w);
-                clamp(&mut i.y, 0.0, 1.0 - i.h);
-            }
+            clean_items(&mut scene.items, &mut unique, false);
         }
+        clean_items(&mut self.vertical.items, &mut unique, true);
         if !self.scenes.iter().any(|c| c.id == self.scene) {
             self.scene = self.scenes.first().map(|c| c.id.clone()).unwrap_or_default();
         }
-        let used = |pick: &String| self.scenes.iter().flat_map(|c| &c.items).any(|i| matches!(&i.source, Source::Screen { pick: p } if p == pick));
+        let used = |pick: &String| self.scenes.iter().flat_map(|c| &c.items).chain(&self.vertical.items).any(|i| matches!(&i.source, Source::Screen { pick: p } if p == pick));
         self.portal_tokens.retain(|pick, _| used(pick));
     }
 
@@ -550,7 +636,10 @@ impl Settings {
     }
 
     fn clean(&mut self) {
-        for v in [&mut self.server, &mut self.stream_key] {
+        if self.vertical.site == Site::Twitch {
+            self.vertical.site = Site::Other;
+        }
+        for v in [&mut self.server, &mut self.stream_key, &mut self.vertical.server, &mut self.vertical.stream_key] {
             *v = v.trim().chars().take(500).collect();
         }
         self.tip_token = self.tip_token.trim().into();
@@ -826,6 +915,29 @@ mod tests {
         assert_eq!((i.len(), i[0].x, i[0].h), (1, 0.5, 0.5));
         assert!(s.scenes[0].id != s.scenes[1].id && i[0].id != "a" && s.scene == "a");
         assert_eq!((s.scenes[1].name.as_str(), s.portal_tokens.len()), ("Scene", 0));
+    }
+
+    #[test]
+    fn the_vertical_picture_starts_whole_and_hides_the_camera_with_the_other_one() {
+        let mut s = Settings { camera: "Cam".into(), camera_on: true, ..Settings::default() };
+        s.clean();
+        assert!(s.tall_items().is_empty());
+        s.vertical = Vertical { on: true, site: Site::Twitch, ..Vertical::default() };
+        s.clean();
+        assert_eq!((s.vertical.items.len(), s.vertical.site), (3, Site::Other));
+        assert_eq!(s.tall_items()[2].source, Source::Camera { name: "Cam".into() });
+        s.camera_on = false;
+        assert_eq!(s.tall_items().len(), 2);
+        s.advanced = true; // there the scenes and this layout decide
+        assert_eq!(s.tall_items().len(), 3);
+        s.camera.clear();
+        assert_eq!(s.tall_items().len(), 2);
+        s.vertical.items = vec![Item { w: 0.5, h: 9.0, y: 0.5, part: f32::NAN, ..Item::default() }];
+        s.clean();
+        let i = s.vertical.items.remove(0);
+        s.clean();
+        assert!(s.vertical.items.is_empty(), "what was taken out stays out");
+        assert_eq!((i.w, i.h, i.y, i.part), (0.5, 1.0, 0.0, 0.0), "keeps its own shape, inside the picture");
     }
 
     #[test]

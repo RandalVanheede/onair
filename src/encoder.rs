@@ -27,6 +27,15 @@ pub const TIERS: [Tier; 5] = [
     Tier { w: 640, h: 360, fps: 24, kbps: 800 },
 ];
 
+/// The same for the vertical picture, which comes on top of the wide one and so starts lower.
+/// Exactly 9:16, or full screens leave a row of the game uncovered.
+// shortcut: never 1080x1920, add it when someone with a fast computer wants sharper vertical recordings
+pub const TALL: [Tier; 3] = [
+    Tier { w: 720, h: 1280, fps: 30, kbps: 3000 },
+    Tier { w: 432, h: 768, fps: 30, kbps: 1300 },
+    Tier { w: 360, h: 640, fps: 24, kbps: 800 },
+];
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Encoder {
     name: &'static str,

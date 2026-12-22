@@ -291,7 +291,7 @@ impl Twitch {
                 tokio::time::sleep(Duration::from_secs(20)).await;
                 let s = engine.store.get();
                 let minutes = s.emotes.list_minutes as u64;
-                if minutes > 0 && s.site == Site::Twitch && engine.stream.on() && last.elapsed().as_secs() >= minutes * 60 {
+                if minutes > 0 && s.site == Site::Twitch && engine.wide.stream.on() && last.elapsed().as_secs() >= minutes * 60 {
                     c.post_list(&engine);
                     last = Instant::now();
                 }

@@ -27,13 +27,13 @@ const NO_FILE: &str = "The recording stopped. Is the disk full, or its folder lo
 pub enum Target {
     /// holds the secret stream key: never log or show it
     Site(String),
-    /// the folder that gets a new file at every start, and the names of the sound tracks after the mix
-    Folder(PathBuf, Vec<String>),
+    /// the folder that gets a new file at every start, what its name ends with, and the names of the sound tracks after the mix
+    Folder(PathBuf, &'static str, Vec<String>),
 }
 
 /// A name nothing has yet: a file must never replace an older recording.
-fn new_file(dir: &Path) -> PathBuf {
-    let stem = chrono::Local::now().format("%Y-%m-%d %H.%M.%S").to_string();
+fn new_file(dir: &Path, ending: &str) -> PathBuf {
+    let stem = chrono::Local::now().format("%Y-%m-%d %H.%M.%S").to_string() + ending;
     let named = |n: u32| dir.join(if n == 1 { format!("{stem}.mkv") } else { format!("{stem} ({n}).mkv") });
     (1..).map(named).find(|p| !p.exists()).expect("some number is free")
 }
@@ -64,7 +64,7 @@ impl Output {
             // stays readable after a crash or power cut; mp4mux now and then writes pieces nothing can play until the file is finished
             Target::Folder(..) => "matroskamux name=mux ! filesink name=sink sync=false",
         };
-        let titles = if let Target::Folder(_, t) = target { t.as_slice() } else { &[] };
+        let titles = if let Target::Folder(_, _, t) = target { t.as_slice() } else { &[] };
         let mut text = format!(
             "{end} \
              h264parse name=parse ! video/x-h264,stream-format=avc,alignment=au ! \
@@ -86,9 +86,9 @@ impl Output {
                 sink.set_property("location", url);
                 None
             }
-            Target::Folder(dir, _) => {
+            Target::Folder(dir, ending, _) => {
                 std::fs::create_dir_all(dir).map_err(|e| format!("Can't make the folder for recordings: {e}"))?;
-                let file = new_file(dir);
+                let file = new_file(dir, ending);
                 sink.set_property("location", file.to_string_lossy().as_ref());
                 Some(file)
             }
@@ -404,7 +404,7 @@ mod tests {
         let s = Arc::new(Stream::new());
         let turn = Arc::new(AtomicUsize::new(3));
         let asked = turn.clone();
-        s.start(Target::Folder(dir.clone(), vec!["Voice".into(), "Game".into()]), move || Some((encoder, TIERS[asked.load(Relaxed)])));
+        s.start(Target::Folder(dir.clone(), " vertical", vec!["Voice".into(), "Game".into()]), move || Some((encoder, TIERS[asked.load(Relaxed)])));
         let feed = |tier: Tier, from: u64| {
             let until = Instant::now() + Duration::from_secs(10);
             // the output opens on its own thread
@@ -433,6 +433,7 @@ mod tests {
         let files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect();
         assert_eq!(files.len(), 2, "{files:?}");
         for f in &files {
+            assert!(f.to_string_lossy().contains(" vertical"));
             assert!(crate::engine::decode(f).unwrap().len() > 48_000, "{f:?} has sound");
         }
         std::fs::remove_dir_all(dir).unwrap();

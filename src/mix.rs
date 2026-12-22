@@ -120,6 +120,36 @@ pub fn paste(frame: &mut [u8], w: usize, h: usize, small: &[u8], sw: usize, sh: 
     plane(w * h * 5 / 4, w / 2, sw * sh * 5 / 4, sw / 2, sh / 2, x / 2, y / 2);
 }
 
+/// The part of a picture that fills a box without stretching: (x, y, width, height). `part` is which side stays, 0 to 1.
+pub fn cover((w, h): (usize, usize), (bw, bh): (usize, usize), part: f32) -> (usize, usize, usize, usize) {
+    let keep = |of: usize, n: usize| (n & !1).clamp(2, of);
+    let from = |of: usize, n: usize| ((of - n) as f32 * part) as usize & !1;
+    if w * bh > h * bw {
+        let cut = keep(w, h * bw / bh);
+        (from(w, cut), 0, cut, h)
+    } else {
+        let cut = keep(h, w * bh / bw);
+        (0, from(h, cut), w, cut)
+    }
+}
+
+/// A piece of an I420 picture, at even coordinates.
+pub fn cut(src: &[u8], (w, h): (usize, usize), (x, y, cw, ch): (usize, usize, usize, usize)) -> Vec<u8> {
+    let mut out = Vec::with_capacity(frame_len(cw, ch));
+    for (start, w, x, y, cw, ch) in [(0, w, x, y, cw, ch), (w * h, w / 2, x / 2, y / 2, cw / 2, ch / 2), (w * h * 5 / 4, w / 2, x / 2, y / 2, cw / 2, ch / 2)] {
+        for row in y..y + ch {
+            out.extend_from_slice(&src[start + row * w + x..][..cw]);
+        }
+    }
+    out
+}
+
+/// So blurred that only the colours are left: made tiny, then big again.
+pub fn blur(src: &[u8], from: (usize, usize), (w, h): (usize, usize)) -> Vec<u8> {
+    let tiny = ((w / 40).max(4) & !1, (h / 40).max(4) & !1);
+    shrink(&shrink(src, from, tiny), tiny, (w, h))
+}
+
 /// A smaller copy of an I420 picture.
 pub fn shrink(src: &[u8], (w, h): (usize, usize), (tw, th): (usize, usize)) -> Vec<u8> {
     let mut out = Vec::with_capacity(frame_len(tw, th));
@@ -311,6 +341,27 @@ mod tests {
             assert_eq!((s[0], s[tw - 1], s[tw * (th - 1)], s[tw * th - 1]), (40, 200, 40, 200));
             assert!(s[tw * th..tw * th * 5 / 4].iter().all(|v| *v == 90) && s[tw * th * 5 / 4..].iter().all(|v| *v == 160));
         }
+    }
+
+    #[test]
+    fn a_wide_picture_fills_a_tall_box_without_stretching() {
+        assert_eq!(cover((1280, 720), (720, 1280), 0.5), (438, 0, 404, 720));
+        assert_eq!(cover((1280, 720), (720, 1280), 0.0).0, 0);
+        assert_eq!(cover((1280, 720), (720, 1280), 1.0).0, 876);
+        assert_eq!(cover((1280, 720), (720, 200), 1.0), (0, 366, 1280, 354));
+        assert_eq!(cover((640, 360), (640, 360), 0.3), (0, 0, 640, 360));
+        for (from, to) in [((640, 360), (2, 640)), ((640, 360), (360, 2)), ((8, 4), (360, 640))] {
+            let (x, y, w, h) = cover(from, to, 1.0);
+            assert!(w >= 2 && h >= 2 && x + w <= from.0 && y + h <= from.1 && [x, y, w, h].iter().all(|v| v % 2 == 0));
+        }
+        // the right half is bright, and only that is cut out
+        let mut f: Vec<u8> = (0..64 * 32).map(|i| if i % 64 < 32 { 40 } else { 200 }).collect();
+        f.extend((0..32 * 16).map(|i| if i % 32 < 16 { 90 } else { 160 }));
+        f.extend((0..32 * 16).map(|i| if i % 32 < 16 { 90 } else { 160 }));
+        let c = cut(&f, (64, 32), (32, 4, 32, 20));
+        assert_eq!(c.len(), frame_len(32, 20));
+        assert!(c[..640].iter().all(|v| *v == 200) && c[640..].iter().all(|v| *v == 160));
+        assert_eq!(blur(&c, (32, 20), (360, 640)), [vec![200; 360 * 640], vec![160; 360 * 320]].concat());
     }
 
     #[test]
