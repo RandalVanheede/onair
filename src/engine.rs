@@ -1,4 +1,5 @@
 //! Keeps the wanted sources running, mixes picture and sound, and feeds the stream and the preview.
+use crate::alerts::Alert;
 use crate::encoder::{self, Encoder, TIERS, Tier};
 use crate::mix::{self, Layer};
 use crate::overlay::{Overlay, Screen};
@@ -678,6 +679,7 @@ impl Engine {
         let used = |i: &&str| match *i {
             "sound" => s.mode == Some(Mode::Phone) || self.wanted(Role::Sound, s).is_some(),
             "computer" => self.wanted(Role::Computer, s).is_some(),
+            "alerts" => s.alerts.on,
             line => LINES.iter().position(|l| *l == line).is_none_or(|n| self.wanted(Role::Line(n), s).is_some()),
         };
         // a recording that is still finishing its file keeps its tracks alive; they must not play into this one
@@ -712,6 +714,7 @@ impl Engine {
                 "sound" => "Game".into(),
                 "computer" => "Computer".into(),
                 "effects" => "Emotes".into(),
+                "alerts" => "Alerts".into(),
                 // no spaces: the muxer writes those with quotes and backslashes
                 line => line.replace("line3", "Microphone4").replace("line2", "Microphone3").replace("line1", "Microphone2"),
             });
@@ -781,7 +784,9 @@ impl Engine {
         set("mic", s.mic_volume, hidden || self.muted.load(Relaxed));
         set("sound", s.game_volume, hidden || (echo && s.hear_game));
         set("computer", if s.mode == Some(Mode::Game) { s.game_volume } else { s.computer_volume }, hidden);
-        set("effects", s.strip("effects").map_or(100.0, |m| m.volume), echo && s.emotes.hear);
+        for ours in ["effects", "alerts"] {
+            set(ours, s.strip(ours).map_or(100.0, |m| m.volume), echo && s.emotes.hear);
+        }
         for line in LINES {
             set(line, s.strip(line).map_or(0.0, |m| m.volume), hidden);
         }
@@ -792,7 +797,7 @@ impl Engine {
         self.volumes();
     }
 
-    fn overlay_loop(&self) {
+    fn overlay_loop(self: &Arc<Self>) {
         let mut map: Option<Pixmap> = None;
         // the last backdrop as a video frame, made once
         let mut kept: Option<(Arc<Pixmap>, usize, Arc<Vec<u8>>)> = None;
@@ -803,6 +808,15 @@ impl Engine {
             let start = Instant::now();
             if self.busy() {
                 let s = self.store.get();
+                if let Some((alert, hold)) = self.overlay.next_alert(self.now()) {
+                    let k = s.alerts.kinds[alert.kind].clone();
+                    if !k.sound.is_empty() {
+                        let (e, turn) = (self.clone(), self.overlay.alert_turn.load(Relaxed));
+                        std::thread::spawn(move || {
+                            e.play("alerts", &k.sound, k.volume, hold, || e.overlay.alert_turn.load(Relaxed) == turn)
+                        });
+                    }
+                }
                 if s.advanced {
                     self.print_items(&s, tier);
                 }
@@ -972,6 +986,9 @@ impl Engine {
         }
         let (e, s) = (self.clone(), self.store.get());
         let _one = self.starting.lock().unwrap();
+        if !self.sending() {
+            self.overlay.keep_alerts(|_| false); // viewers must not see left-over tests or yesterday's follows
+        }
         let mut tracks = None;
         if let Target::Folder(_, titles) = &mut target {
             if s.mixing && s.split_tracks {
@@ -994,16 +1011,41 @@ impl Engine {
         let turn = self.playing.fetch_add(1, Relaxed) + 1; // stops the sound before it
         if !emote.sound.is_empty() {
             let (e, emote) = (self.clone(), emote.clone());
-            std::thread::spawn(move || e.play(&emote, turn));
+            std::thread::spawn(move || {
+                let hold = emote.duration.unwrap_or(e.store.get().emotes.duration);
+                e.play("effects", &emote.sound, emote.volume, hold, || e.playing.load(Relaxed) == turn)
+            });
         }
         Ok(())
     }
 
-    /// Plays an emote's sound for at most its display time, then fades it out.
-    fn play(&self, emote: &Emote, turn: u64) {
+    /// Something to celebrate: on the top bar for later, and as an alert when somebody can see it.
+    pub fn alert(&self, alert: Alert) {
+        let text = if alert.detail.is_empty() { alert.name.clone() } else { format!("{} ({})", alert.name, alert.detail) };
+        if ["follow", "sub", "bits", "donation"].contains(&alert.kind) {
+            let _ = self.store.change(|s| match alert.kind {
+                "follow" => s.screens.follow = text,
+                "sub" => s.screens.sub = text,
+                "bits" => s.screens.cheer = text,
+                _ => s.screens.donation = text,
+            });
+        }
+        let a = &self.store.get().alerts;
+        if a.on && a.kinds.get(alert.kind).is_some_and(|k| k.on) && self.busy() {
+            self.overlay.alert(alert);
+        }
+    }
+
+    /// Shows an alert with its settings, also while alerts are off: for the Test buttons.
+    pub fn test_alert(&self, alert: Alert) {
+        self.overlay.alert(alert);
+    }
+
+    /// Plays a sound for at most `hold` seconds, then fades it out.
+    fn play(&self, input: &'static str, sound: &str, volume: f32, hold: f32, go_on: impl Fn() -> bool) {
         const FADE: f32 = 0.6;
         const CHUNK: usize = 960; // 20 ms
-        let path = self.store.media(&emote.sound);
+        let path = self.store.media(sound);
         let cached = self.sounds.lock().unwrap().get(&path).cloned();
         let pcm = match cached {
             Some(p) => p,
@@ -1013,19 +1055,18 @@ impl Engine {
                     self.sounds.lock().unwrap().insert(path, p.clone());
                     p
                 }
-                Err(e) => return eprintln!("{}: {e}", emote.sound),
+                Err(e) => return eprintln!("{sound}: {e}"),
             },
         };
         let s = self.store.get();
-        let hold = emote.duration.unwrap_or(s.emotes.duration);
         // what we play here reaches viewers through the computer's sound, so the mixer has to work on it too
-        let own = s.strip("effects").filter(|_| self.monitor_leaks(&s)).map_or(1.0, |m| if m.mute { 0.0 } else { m.volume as f32 / 100.0 });
+        let own = s.strip(input).filter(|_| self.monitor_leaks(&s)).map_or(1.0, |m| if m.mute { 0.0 } else { m.volume as f32 / 100.0 });
         let local = if s.emotes.hear && own > 0.0 { speaker() } else { None };
         let start = self.audio.current_running_time().unwrap_or_default();
         let begun = Instant::now();
         for (i, chunk) in pcm.chunks(CHUNK * 2).enumerate() {
             let t = i as f32 * 0.02;
-            if t > hold + FADE || self.playing.load(Relaxed) != turn {
+            if t > hold + FADE || !go_on() {
                 break;
             }
             let raw: Vec<u8> = chunk
@@ -1033,7 +1074,7 @@ impl Engine {
                 .enumerate()
                 .flat_map(|(n, v)| {
                     let at = t + n as f32 / 96_000.0;
-                    let gain = emote.volume / 100.0 * (1.0 - (at - hold) / FADE).clamp(0.0, 1.0);
+                    let gain = volume / 100.0 * (1.0 - (at - hold) / FADE).clamp(0.0, 1.0);
                     (v * gain).to_le_bytes()
                 })
                 .collect();
@@ -1043,7 +1084,7 @@ impl Engine {
             }
             let mut b = gst::Buffer::from_mut_slice(raw);
             b.make_mut().set_pts(start + gst::ClockTime::from_mseconds(i as u64 * 20));
-            self.hear("effects", b);
+            self.hear(input, b);
             let due = Duration::from_millis(i as u64 * 20);
             std::thread::sleep(due.saturating_sub(begun.elapsed()));
         }

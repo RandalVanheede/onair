@@ -1,5 +1,6 @@
 //! Draws everything that lies on top of the video: emotes, the PNGtuber, stream screens and the top bar.
 //! Positions are in a 1920x1080 space and scaled to the real canvas.
+use crate::alerts::Alert;
 use crate::settings::{Emote, Screens, Settings, Source, Store, Tuber};
 use crate::sprite::{Cache, Sprite};
 use resvg::tiny_skia::{
@@ -8,12 +9,15 @@ use resvg::tiny_skia::{
 };
 use resvg::usvg;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{PI, TAU};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
+/// how long an alert takes to leave
+const ALERT_OUT: f32 = 0.5;
 const EDGE: f32 = 16.0;
 const FADE: f32 = 0.15;
 
@@ -49,6 +53,12 @@ struct Sparkle {
     start: f64,
 }
 
+struct Showing {
+    alert: Alert,
+    start: f64,
+    hold: f32,
+}
+
 struct State {
     spawn: Option<Spawn>,
     hop: f64,
@@ -62,12 +72,19 @@ struct State {
     before: Screen,
     changed: f64,
     svgs: HashMap<String, Arc<Pixmap>>,
+    alert: Option<Showing>,
+    /// the card of the alert on screen, by what made it: measuring text is slow
+    cards: HashMap<String, (String, f32, f32)>,
 }
 
 pub struct Overlay {
     store: Arc<Store>,
     /// the screen asked for and when; drawing one can take a while, and nobody should wait for that
     wanted: Mutex<(Screen, f64)>,
+    /// goes up when an alert starts or is taken away, which ends the sound of the one before
+    pub alert_turn: AtomicU32,
+    /// alerts that wait for their turn
+    queue: Mutex<VecDeque<Alert>>,
     pub cache: Cache,
     fonts: usvg::FontdbResolver,
     state: Mutex<State>,
@@ -131,6 +148,8 @@ impl Overlay {
         Self {
             store,
             wanted: Mutex::new((Screen::None, -100.0)),
+            queue: Mutex::default(),
+            alert_turn: AtomicU32::new(0),
             cache: Cache::default(),
             fonts: usvg::FontdbResolver::new(load_fonts),
             state: Mutex::new(State {
@@ -146,8 +165,51 @@ impl Overlay {
                 before: Screen::None,
                 changed: -100.0,
                 svgs: HashMap::new(),
+                alert: None,
+                cards: HashMap::new(),
             }),
         }
+    }
+
+    pub fn alert(&self, alert: Alert) {
+        let mut q = self.queue.lock().unwrap();
+        let follow = alert.kind == "follow";
+        if follow && q.contains(&alert) {
+            return; // someone who keeps following and unfollowing
+        }
+        // a flood of follows must not pile up for hours, nor push out a raid or a donation
+        if q.len() >= 50 {
+            match q.iter().position(|a| a.kind == "follow") {
+                Some(i) if !follow => q.remove(i),
+                _ => return,
+            };
+        }
+        q.push_back(alert);
+    }
+
+    /// Forgets the alerts, waiting or on screen, for which `keep` is false.
+    pub fn keep_alerts(&self, keep: impl Fn(&Alert) -> bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.alert.as_ref().is_some_and(|a| !keep(&a.alert)) {
+            state.alert = None;
+            self.alert_turn.fetch_add(1, Relaxed);
+        }
+        self.queue.lock().unwrap().retain(keep);
+    }
+
+    /// The alert that starts now, if any, and for how many seconds it shows. Ask before every drawing.
+    pub fn next_alert(&self, now: f64) -> Option<(Alert, f32)> {
+        let mut state = self.state.lock().unwrap();
+        let busy = state.alert.as_ref().is_some_and(|a| now < a.start + (a.hold + ALERT_OUT + 0.4) as f64);
+        if busy {
+            return None;
+        }
+        state.alert = None;
+        let alert = self.queue.lock().unwrap().pop_front()?;
+        let hold = self.store.get().alerts.duration * if alert.big { 1.5 } else { 1.0 };
+        state.alert = Some(Showing { alert: alert.clone(), start: now, hold });
+        self.alert_turn.fetch_add(1, Relaxed);
+        Some((alert, hold))
     }
 
     pub fn screen(&self) -> Screen {
@@ -215,6 +277,7 @@ impl Overlay {
             self.tuber(&mut c, &mut state, &settings.tuber, now, voice);
         }
         emotes(&mut c, &mut state, now);
+        self.alerts(&mut c, &mut state, &settings.screens, now);
         let dirty = c.dirty.into_iter().filter_map(|d| {
             let lo = |v: f32, max: u32| (v.floor().max(0.0) as u32).min(max) & !1;
             let hi = |v: f32, max: u32| (v.ceil().max(0.0) as u32 + 1).min(max).next_multiple_of(2).min(max);
@@ -225,7 +288,9 @@ impl Overlay {
     }
 
     fn svg(&self, state: &mut State, svg: String, w: f32, h: f32, k: f32) -> Option<Arc<Pixmap>> {
-        if let Some(hit) = state.svgs.get(&svg) {
+        // the quality can go down while the app runs, and then everything is drawn smaller
+        let key = format!("{k} {svg}");
+        if let Some(hit) = state.svgs.get(&key) {
             return Some(hit.clone());
         }
         let resolvers = usvg::Resolvers { font: &self.fonts, ..usvg::Resolvers::default() };
@@ -236,7 +301,7 @@ impl Overlay {
             state.svgs.clear(); // old colours and names
         }
         let map = Arc::new(map);
-        state.svgs.insert(svg, map.clone());
+        state.svgs.insert(key, map.clone());
         Some(map)
     }
 
@@ -350,6 +415,115 @@ impl Overlay {
             if let Some(r) = Rect::from_xywh(730.0, 688.0, (780.0 * left).max(1.0), 24.0) {
                 c.path(&PathBuilder::from_rect(r), hex(&look.accent), None, Transform::from_translate(0.0, dy));
             }
+        }
+    }
+
+    fn text_width(&self, text: &str, size: f32) -> f32 {
+        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='9000' height='900'><text y='500' font-family='sans-serif' font-weight='700' font-size='{size}'>{}</text></svg>", escape(text));
+        let resolvers = usvg::Resolvers { font: &self.fonts, ..usvg::Resolvers::default() };
+        usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers).ok().and_then(|t| t.root().abs_bounding_box()).map_or(0.0, |b| b.width())
+    }
+
+    /// The alert on screen: a card with the mascot that drops in at the top, with stars flying out from behind it.
+    fn alerts(&self, c: &mut Canvas, state: &mut State, look: &Screens, now: f64) {
+        let Some(s) = &state.alert else { return };
+        let (alert, t, hold) = (s.alert.clone(), (now - s.start) as f32, s.hold);
+        if t > hold + ALERT_OUT {
+            return;
+        }
+        // everything is a part of the width, so the card fits any picture; a tall one gets a bigger card
+        let (width, height) = (c.map.width() as f32 / c.k, c.map.height() as f32 / c.k);
+        let tall = height * 3.0 >= width * 4.0;
+        let vw = width / 100.0;
+        let (title, name, detail, pet) = match (tall, alert.big) {
+            (false, false) => (1.7, 3.4, 1.8, 10.0),
+            (false, true) => (2.2, 4.6, 2.4, 13.0),
+            (true, false) => (3.0, 6.0, 3.2, 17.0),
+            (true, true) => (3.8, 8.0, 4.2, 22.0),
+        };
+        let (title, name, detail, pet) = (title * vw, name * vw, detail * vw, pet * vw);
+        let pad = name * 0.4;
+        let left = pad + pet + pad * 0.6;
+        let most = (if tall { 94.0 } else { 70.0 }) * vw - left - pad * 1.5;
+        let key = format!("{alert:?} {tall} {} {} {} {}", look.accent, look.glow, look.ground, look.night);
+        let (svg, w, h) = match state.cards.get(&key) {
+            Some(made) => made.clone(),
+            None => {
+                let fit = |text: &str, size: f32| {
+                    let mut short: String = text.into();
+                    while self.text_width(&short, size) > most && short.chars().count() > 2 {
+                        short = short.chars().take(short.chars().count() - 2).collect::<String>() + "…";
+                    }
+                    let w = self.text_width(&short, size);
+                    (short, w)
+                };
+                let texts = [(fit(&alert.title, title), title), (fit(&alert.name, name), name), (fit(&alert.detail, detail), detail)];
+                let icon = title * 1.5;
+                let widest = (texts[0].0.1 + icon * 1.25).max(texts[1].0.1).max(texts[2].0.1);
+                let w = (left + widest + pad * 1.5).max((if tall { 80.0 } else { 38.0 }) * vw);
+                let glow = if alert.big { &look.accent } else { &look.glow };
+                let mut y = pad;
+                let mut body = String::new();
+                for (i, ((text, _), size)) in texts.iter().enumerate().filter(|(_, t)| !t.0.0.is_empty()) {
+                    y += size * 1.05;
+                    let (x, fill) = (if i == 0 { left + icon * 1.25 } else { left }, [glow.as_str(), "#ffffff", "#ffd9ff"][i]);
+                    body += &format!("<text x='{x}' y='{y}' font-size='{size}' fill='{fill}'>{}</text>", escape(text));
+                    y += size * 0.25;
+                }
+                let h = y + pad * 0.8;
+                let border = name * 0.1;
+                let svg = format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700">
+<defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="{ground}"/><stop offset="1" stop-color="{night}"/></linearGradient></defs>
+<rect x="{border}" y="{border}" width="{}" height="{}" rx="{}" fill="url(#g)" fill-opacity=".95" stroke="{glow}" stroke-width="{border}"/>
+<g transform="translate({left} {}) scale({})">{}</g>{body}</svg>"##,
+                    w - border * 2.0,
+                    h - border * 2.0,
+                    name * 0.75,
+                    pad * 0.95,
+                    icon / 100.0,
+                    icon_of(alert.kind, glow),
+                    ground = look.ground,
+                    night = look.night,
+                );
+                state.cards.clear();
+                state.cards.insert(key, (svg.clone(), w, h));
+                (svg, w, h)
+            }
+        };
+        let come = if alert.big { 0.9 } else { 0.65 };
+        let (dy, scale, opacity) = if t < come {
+            (keys(t / come, &[(0.0, -1.6), (0.7, 0.06), (1.0, 0.0)]), keys(t / come, &[(0.0, 0.8), (0.7, 1.04), (1.0, 1.0)]), 1.0)
+        } else if t > hold {
+            let out = ((t - hold) / ALERT_OUT).clamp(0.0, 1.0);
+            (-1.6 * out * out, 1.0, 1.0 - out)
+        } else {
+            (0.0, 1.0, 1.0)
+        };
+        let top = (if tall { 5.0 } else { 3.0 }) * vw + pet * 0.15;
+        let middle = (width / 2.0, top + h / 2.0 + dy * (h + top));
+        // the stars lie under the card
+        let star = star_path();
+        for i in 0..if alert.big { 40 } else { 10 } {
+            let r = |n: u32| ((i * 97 + n * 57 + 13) as f32 * 0.618_034).fract();
+            let go = (t - come - r(1) * 0.5) / (1.4 + r(2) * 0.9);
+            if !(0.0..1.0).contains(&go) {
+                continue;
+            }
+            let (angle, far) = (r(3) * TAU, (14.0 + r(4) * 22.0) * vw * if tall { 1.7 } else { 1.0 } * (1.0 - (1.0 - go).powi(3)));
+            let size = (1.0 + r(5) * 2.2) * vw * if tall { 0.85 } else { 0.5 } * (0.2 + 0.8 * go);
+            let mut color = hex([look.accent.as_str(), look.glow.as_str(), "#ffffff", "#ffd84a"][i as usize % 4]);
+            color.set_alpha(1.0 - ((go - 0.6) / 0.4).max(0.0));
+            let at = Transform::from_translate(middle.0 + angle.cos() * far, middle.1 + angle.sin() * far * if tall { 0.7 } else { 0.45 });
+            c.path(&star, color, None, at.pre_rotate(go * 270.0).pre_scale(size, size));
+        }
+        let Some(card) = self.svg(state, svg, w, h, c.k) else { return };
+        let to = Transform::from_translate(middle.0, middle.1).pre_scale(scale, scale).pre_translate(-w / 2.0, -h / 2.0);
+        c.picture(&card, to.pre_scale(1.0 / c.k, 1.0 / c.k), opacity);
+        if let Some(m) = self.svg(state, mascot(look), 300.0, 300.0, c.k) {
+            let up = keys((t / 0.9).fract(), &[(0.0, 0.0), (0.4, 0.12), (0.7, 0.0), (1.0, 0.0)]) * pet;
+            let k = pet / 300.0;
+            c.picture(&m, to.pre_translate(pad, h / 2.0 - pet * 0.52 - up).pre_scale(k / c.k, k / c.k), opacity);
         }
     }
 
@@ -795,12 +969,27 @@ fn full_screen(s: &Screens, screen: Screen, now: chrono::NaiveDateTime) -> Strin
     )
 }
 
+/// A small picture in 100 by 100 for each kind of alert.
+fn icon_of(kind: &str, color: &str) -> String {
+    let path = match kind {
+        "follow" => "M50 88 14 50a22 22 0 0 1 36-28 22 22 0 0 1 36 28z",
+        "sub" => "M50 8 62 38 94 40 69 60 78 92 50 74 22 92 31 60 6 40 38 38z",
+        "bits" => "M50 6 86 56 50 94 14 56z",
+        "power_up" => "M58 4 18 56H46L40 96 82 42H54z",
+        "raid" => "M8 40H52V18L94 50 52 82V60H8z",
+        "streak" => "M52 4C60 28 84 38 82 64A32 32 0 0 1 18 64C18 48 28 42 32 28 40 34 44 40 44 48 52 38 54 22 52 4z",
+        _ => "M50 8A42 42 0 1 0 50 92 42 42 0 1 0 50 8zM44 26H56V44H74V56H56V74H44V56H26V44H44z",
+    };
+    format!("<path d='{path}' fill='{color}' fill-rule='evenodd'/>")
+}
+
 /// Latest follower, sub and cheer. None while there is nothing to show.
 fn top_bar(s: &Screens) -> Option<(String, f32)> {
     let items: Vec<(&str, &str)> = [
         (s.bar_follow, "New follower", s.follow.as_str()),
         (s.bar_sub, "Latest sub", s.sub.as_str()),
         (s.bar_cheer, "Latest cheer", s.cheer.as_str()),
+        (s.bar_donation, "Latest donation", s.donation.as_str()),
     ]
     .into_iter()
     .filter(|(on, _, text)| *on && !text.is_empty())
@@ -934,6 +1123,45 @@ mod tests {
         assert_eq!(c.dirty.len(), 2);
         c.touch(Rect::from_xywh(0.0, 0.0, 1920.0, 1080.0));
         assert_eq!(c.dirty.len(), 1);
+    }
+
+    #[test]
+    fn alerts_take_turns_and_fit_wide_and_tall() {
+        let (o, _) = overlay();
+        let mut long = crate::alerts::sample("bits").unwrap();
+        long.name = "<b>&W".repeat(8);
+        o.alert(long);
+        o.alert(crate::alerts::sample("follow").unwrap());
+        let (first, hold) = o.next_alert(0.0).unwrap();
+        assert!(first.big && hold == 9.0 && o.next_alert(5.0).is_none());
+        for (w, h) in [(1280, 720), (848, 480), (720, 1280)] {
+            let mut map = Pixmap::new(w, h).unwrap();
+            let (_, dirty) = o.draw(&mut map, 6.0, 0.0);
+            assert!(!dirty.is_empty() && dirty.iter().all(|d| d.0 > 0 && d.1 > 0 && d.2 < w && d.3 < h / 2), "{w}x{h} {dirty:?}");
+        }
+        assert_eq!(o.next_alert(10.0).unwrap().0.kind, "follow");
+        let mut map = Pixmap::new(640, 360).unwrap();
+        assert!(o.next_alert(20.0).is_none() && o.draw(&mut map, 20.0, 0.0).1.is_empty());
+    }
+
+    #[test]
+    fn a_flood_of_follows_leaves_room_for_a_raid() {
+        let (o, _) = overlay();
+        let from = |kind, n: usize| Alert { name: n.to_string(), ..crate::alerts::sample(kind).unwrap() };
+        o.alert(from("follow", 0));
+        o.alert(from("follow", 0)); // the same viewer again
+        assert_eq!(o.queue.lock().unwrap().len(), 1);
+        (1..80).for_each(|n| o.alert(from("follow", n)));
+        o.alert(from("raid", 0));
+        let kinds: Vec<_> = o.queue.lock().unwrap().iter().map(|a| a.kind).collect();
+        assert_eq!((kinds.len(), kinds[49]), (50, "raid"));
+        o.keep_alerts(|a| a.kind != "follow");
+        assert_eq!(o.queue.lock().unwrap().len(), 1);
+        o.next_alert(0.0).unwrap();
+        let turn = o.alert_turn.load(Relaxed);
+        o.keep_alerts(|_| false); // switched off while it shows
+        assert!(o.alert_turn.load(Relaxed) > turn);
+        assert!(o.draw(&mut Pixmap::new(640, 360).unwrap(), 1.0, 0.0).1.is_empty());
     }
 
     #[test]

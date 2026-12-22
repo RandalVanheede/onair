@@ -48,7 +48,7 @@ the permissions, unless its signature changes (for example your first Apple cert
 | `src/sources.rs`, `src/phone.rs` | capture per system, Android phone |
 | `src/stream.rs`, `src/encoder.rs` | sending to a streaming site or a file, choosing quality |
 | `src/sound.rs` | sound filters |
-| `src/overlay.rs` | emotes, avatar, screens |
+| `src/overlay.rs`, `src/alerts.rs` | emotes, avatar, screens, alerts |
 | `src/twitch.rs`, `src/server.rs` | Twitch, the app's page and phone remote |
 | `ui/` | what the user sees |
 
@@ -64,6 +64,12 @@ recording continues in a new file.
 Off by default: **More, Build my own scenes**. Then the Scenes page places the main picture, more cameras and windows,
 pictures and text. Only the scene on air and the one coming next use the computer. A new scene shows once everything in it
 has a picture, after 10 seconds at most, so viewers see no black gap.
+
+## Alerts
+
+Off by default: **Alerts, Show alerts**. Followers, subs, cheers, power-ups, raids, watch streaks and charity donations from
+Twitch each get a card at the top of the picture, one at a time, with your own sound if you add one. A login from an older
+version has to log out and in once for watch streaks and charity donations. Not tried with real Twitch events yet.
 
 ## Mixer
 

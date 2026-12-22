@@ -110,6 +110,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/emotes/{file}", post(change_emote).delete(delete_emote))
         .route("/emotes/{file}/fire", post(fire))
         .route("/emotes/{file}/sound", post(add_sound).delete(delete_sound))
+        .route("/alerts/{kind}/test", post(test_alert))
+        .route("/alerts/{kind}/sound", post(add_alert_sound).delete(delete_alert_sound))
         .route("/scenes/{scene}/picture", post(add_scene_picture))
         .route("/picture/{what}", post(add_picture).delete(delete_picture))
         .route("/remote", get(remote_info))
@@ -146,6 +148,10 @@ async fn state(State(app): Shared) -> Json<Value> {
     let level = |r| e.level(r).round();
     let s = e.store.get();
     let mut shown = serde_json::to_value(&*s).unwrap_or_default();
+    let mut problem = app.twitch.problem.lock().unwrap().clone();
+    if problem.is_empty() && s.alerts.on && app.twitch.old_login.load(std::sync::atomic::Ordering::Relaxed) {
+        problem = "Watch streaks and charity donations need a new Twitch permission: log out and log in again.".into();
+    }
     for secret in ["portal_token", "portal_tokens", "remote_key", "stream_key"] {
         shown.as_object_mut().map(|o| o.remove(secret));
     }
@@ -166,7 +172,7 @@ async fn state(State(app): Shared) -> Json<Value> {
         "health": e.health(),
         "advice": e.advice(),
         "twitch": {
-            "name": app.twitch.name(), "code": *app.twitch.code.lock().unwrap(), "problem": *app.twitch.problem.lock().unwrap(),
+            "name": app.twitch.name(), "code": *app.twitch.code.lock().unwrap(), "problem": problem,
             "chat_on": *app.twitch.chat_on.lock().unwrap(), "chat": *app.twitch.chat.lock().unwrap(),
         },
         "remote_problem": *app.remote_problem.lock().unwrap(),
@@ -191,6 +197,10 @@ async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
     let allowed = patch.as_object().is_some_and(|o| {
         !["remote_key", "link_key", "portal_token", "portal_tokens"].iter().any(|k| o.contains_key(*k))
             && o.get("emotes").is_none_or(|e| e.is_object() && e.get("list").is_none())
+            && o.get("alerts").is_none_or(|a| {
+                let fine = |k: &Value| k.as_object().is_some_and(|k| k.values().all(|k| k.is_object() && k.get("sound").is_none()));
+                a.is_object() && a.get("kinds").is_none_or(fine)
+            })
     });
     if !allowed {
         return Err(Oops::from("That can't be changed here.".to_string()));
@@ -208,6 +218,9 @@ async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
     let used = serde_json::to_string(&*now).unwrap_or_default();
     for file in scene_files(&s).filter(|f| !used.contains(f.as_str())) {
         delete_media(&app, file);
+    }
+    if s.alerts != now.alerts {
+        app.engine.overlay.keep_alerts(|a| now.alerts.on && now.alerts.kinds[a.kind].on);
     }
     app.engine.start_extras();
     app.engine.volumes();
@@ -506,22 +519,51 @@ async fn fire(State(app): Shared, Path(file): Path<String>) -> Answer {
     ok()
 }
 
-async fn add_sound(State(app): Shared, Path(file): Path<String>, Query(ask): Query<Ask>, raw: Bytes) -> Answer {
-    let ext = ask.name.rsplit('.').next().unwrap_or_default().to_lowercase();
+async fn test_alert(State(app): Shared, Path(kind): Path<String>) -> Answer {
+    app.engine.test_alert(crate::alerts::sample(&kind).ok_or_else(missing)?);
+    ok()
+}
+
+/// Gives a kind of alert another sound, "" for none, and removes the old one.
+fn alert_sound(app: &App, kind: &str, name: String) -> Result<(), Oops> {
+    let mut old = None;
+    app.engine.store.change(|s| old = s.alerts.kinds.get_mut(kind).map(|k| std::mem::replace(&mut k.sound, name)))?;
+    delete_media(app, &old.ok_or_else(missing)?);
+    Ok(())
+}
+
+async fn add_alert_sound(State(app): Shared, Path(kind): Path<String>, Query(ask): Query<Ask>, raw: Bytes) -> Answer {
+    let name = store_sound(&app, &ask.name, raw).await?;
+    alert_sound(&app, &kind, name.clone()).inspect_err(|_| delete_media(&app, &name))?;
+    ok()
+}
+
+async fn delete_alert_sound(State(app): Shared, Path(kind): Path<String>) -> Answer {
+    alert_sound(&app, &kind, String::new())?;
+    ok()
+}
+
+/// Checks an uploaded sound and stores it under a new name.
+async fn store_sound(app: &App, name: &str, raw: Bytes) -> Result<String, Oops> {
+    let ext = name.rsplit('.').next().unwrap_or_default().to_lowercase();
     if !["mp3", "wav", "ogg"].contains(&ext.as_str()) {
         return Err(Oops::from("Use an MP3, WAV or OGG file.".to_string()));
     }
     let name = media_name(&ext);
-    let path = app.engine.store.media(&name);
-    let checked = path.clone();
+    let checked = app.engine.store.media(&name);
     tokio::task::spawn_blocking(move || {
         std::fs::write(&checked, raw).map_err(|e| format!("Could not save the sound: {e}"))?;
         decode(&checked).map(drop).inspect_err(|_| drop(std::fs::remove_file(&checked)))
     })
     .await
     .map_err(|e| e.to_string())??;
+    Ok(name)
+}
+
+async fn add_sound(State(app): Shared, Path(file): Path<String>, Query(ask): Query<Ask>, raw: Bytes) -> Answer {
+    let name = store_sound(&app, &ask.name, raw).await?;
     let mut old = String::new();
-    with_emote(&app, &file, |e| old = std::mem::replace(&mut e.sound, name)).inspect_err(|_| drop(std::fs::remove_file(&path)))?;
+    with_emote(&app, &file, |e| old = std::mem::replace(&mut e.sound, name.clone())).inspect_err(|_| delete_media(&app, &name))?;
     delete_media(&app, &old);
     ok()
 }

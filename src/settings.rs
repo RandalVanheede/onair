@@ -34,7 +34,7 @@ pub enum Site {
 
 /// Every input of the sound mixer. The lines are extra microphones, only used with the mixer page.
 pub const LINES: [&str; 3] = ["line1", "line2", "line3"];
-pub const INPUTS: [&str; 7] = ["mic", "sound", "computer", "effects", LINES[0], LINES[1], LINES[2]];
+pub const INPUTS: [&str; 8] = ["mic", "sound", "computer", "effects", "alerts", LINES[0], LINES[1], LINES[2]];
 
 /// What the mixer page adds to one input.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -44,7 +44,7 @@ pub struct Strip {
     pub name: String,
     /// only for lines: remove noise
     pub clean: bool,
-    /// only for effects and lines; the others have a volume without this page too
+    /// only for effects, alerts and lines; the others have a volume without this page too
     pub volume: f64,
     pub mute: bool,
     /// silence everything quieter than this loudness, 0 = off
@@ -97,6 +97,7 @@ pub struct Settings {
     /// what Linux lets us record again without asking, per extra window
     pub portal_tokens: BTreeMap<String, String>,
     pub emotes: EmoteSettings,
+    pub alerts: Alerts,
     pub tuber: Tuber,
     pub screens: Screens,
     pub site: Site,
@@ -138,6 +139,7 @@ impl Default for Settings {
             split_tracks: false,
             portal_tokens: BTreeMap::new(),
             emotes: EmoteSettings::default(),
+            alerts: Alerts::default(),
             tuber: Tuber::default(),
             screens: Screens::default(),
             site: Site::Twitch,
@@ -286,6 +288,40 @@ impl Default for Emote {
     }
 }
 
+/// Follows, subs, cheers and so on, shown one at a time.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Alerts {
+    pub on: bool,
+    /// seconds on screen
+    pub duration: f32,
+    /// a cheer of this many bits gets a bigger alert
+    pub big_bits: u64,
+    /// one for each of `alerts::KINDS`
+    pub kinds: BTreeMap<String, AlertKind>,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self { on: false, duration: 6.0, big_bits: 1000, kinds: BTreeMap::new() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct AlertKind {
+    pub on: bool,
+    /// file in the media folder, "" = none
+    pub sound: String,
+    pub volume: f32,
+}
+
+impl Default for AlertKind {
+    fn default() -> Self {
+        Self { on: true, sound: String::new(), volume: 80.0 }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Tuber {
@@ -345,12 +381,14 @@ pub struct Screens {
     pub bar_follow: bool,
     pub bar_sub: bool,
     pub bar_cheer: bool,
+    pub bar_donation: bool,
     pub schedule: Vec<Planned>,
     /// uploaded character that pulls the next screen down, "" = the built-in one
     pub character: String,
     pub follow: String,
     pub sub: String,
     pub cheer: String,
+    pub donation: String,
 }
 
 impl Default for Screens {
@@ -366,11 +404,13 @@ impl Default for Screens {
             bar_follow: true,
             bar_sub: true,
             bar_cheer: true,
+            bar_donation: true,
             schedule: vec![],
             character: String::new(),
             follow: String::new(),
             sub: String::new(),
             cheer: String::new(),
+            donation: String::new(),
         }
     }
 }
@@ -529,6 +569,17 @@ impl Settings {
             }
             if let Some(v) = &mut x.position {
                 one_of(v, POSITIONS);
+            }
+        }
+        let a = &mut self.alerts;
+        clamp(&mut a.duration, 2.0, 15.0);
+        a.big_bits = a.big_bits.clamp(1, 1_000_000);
+        a.kinds.retain(|k, _| crate::alerts::KINDS.contains(&k.as_str()));
+        for k in crate::alerts::KINDS {
+            let k = a.kinds.entry(k.into()).or_default();
+            clamp(&mut k.volume, 0.0, 100.0);
+            if !safe_name(&k.sound) {
+                k.sound.clear();
             }
         }
         let t = &mut self.tuber;

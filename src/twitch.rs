@@ -1,4 +1,5 @@
 //! Twitch: login with a code (no password or stream key to copy), channel info, chat commands, and live events.
+use crate::alerts;
 use crate::engine::Engine;
 use crate::settings::{Emote, Site, random_key, write_private};
 use futures_util::{SinkExt, StreamExt};
@@ -7,13 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const SCOPES: &str = "channel:read:stream_key channel:manage:broadcast chat:read chat:edit \
-                      moderator:read:followers channel:read:subscriptions bits:read";
+                      moderator:read:followers channel:read:subscriptions bits:read \
+                      channel:read:charity user:read:chat";
 const EXPIRED: &str = "Your Twitch login ended. Log in again.";
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -52,6 +55,8 @@ pub struct Twitch {
     refreshing: tokio::sync::Mutex<()>,
     pub code: Mutex<Option<Code>>,
     pub problem: Mutex<String>,
+    /// from before Onair asked permission for watch streaks and charity donations
+    pub old_login: AtomicBool,
     pub chat: Mutex<VecDeque<Line>>,
     pub chat_on: Mutex<bool>,
     outbox: Mutex<Option<mpsc::Sender<String>>>,
@@ -80,6 +85,7 @@ impl Twitch {
             refreshing: tokio::sync::Mutex::new(()),
             code: Mutex::new(None),
             problem: Mutex::new(String::new()),
+            old_login: AtomicBool::new(false),
             chat: Mutex::new(VecDeque::new()),
             chat_on: Mutex::new(false),
             outbox: Mutex::new(None),
@@ -109,6 +115,7 @@ impl Twitch {
         *self.code.lock().unwrap() = None;
         *self.chat_on.lock().unwrap() = false;
         self.chat.lock().unwrap().clear();
+        self.old_login.store(false, Relaxed);
         self.save(None);
     }
 
@@ -412,12 +419,9 @@ impl Twitch {
                         }
                         Some("notification") => {
                             let p = &v["payload"];
-                            if let Some((kind, text)) = event_text(p["subscription"]["type"].as_str().unwrap_or_default(), &p["event"]) {
-                                let _ = engine.store.change(|s| match kind {
-                                    "follow" => s.screens.follow = text,
-                                    "sub" => s.screens.sub = text,
-                                    _ => s.screens.cheer = text,
-                                });
+                            let kind = p["subscription"]["type"].as_str().unwrap_or_default();
+                            if let Some(alert) = alerts::from_twitch(kind, &p["event"], engine.store.get().alerts.big_bits) {
+                                engine.alert(alert);
                             }
                         }
                         _ => {}
@@ -438,25 +442,21 @@ impl Twitch {
             ("channel.follow", "2", json!({"broadcaster_user_id": id, "moderator_user_id": id})),
             ("channel.subscribe", "1", mine.clone()),
             ("channel.subscription.message", "1", mine.clone()),
-            ("channel.cheer", "1", mine),
+            ("channel.subscription.gift", "1", mine.clone()),
+            ("channel.bits.use", "1", mine.clone()),
+            ("channel.raid", "1", json!({"to_broadcaster_user_id": id})),
+            ("channel.charity_campaign.donate", "1", mine),
+            ("channel.chat.notification", "1", json!({"broadcaster_user_id": id, "user_id": id})), // only for watch streaks
         ] {
             let body = json!({"type": kind, "version": version, "condition": condition,
                               "transport": {"method": "websocket", "session_id": session}});
             if let Err(e) = self.api(Method::POST, "eventsub/subscriptions", &[], Some(body)).await {
                 eprintln!("{kind}: {e}"); // subs and cheers need an affiliate channel; the rest still works
+                if kind == "channel.chat.notification" {
+                    self.old_login.store(e.contains("authorization"), Relaxed);
+                }
             }
         }
-    }
-}
-
-fn event_text(kind: &str, e: &Value) -> Option<(&'static str, String)> {
-    let name = e["user_name"].as_str().unwrap_or("Anonymous");
-    match kind {
-        "channel.follow" => Some(("follow", name.into())),
-        "channel.subscribe" => Some(("sub", name.into())),
-        "channel.subscription.message" => Some(("sub", format!("{name} ({} months)", e["cumulative_months"].as_u64().unwrap_or(1)))),
-        "channel.cheer" => Some(("cheer", format!("{name} ({} bits)", e["bits"].as_u64().unwrap_or(0)))),
-        _ => None,
     }
 }
 

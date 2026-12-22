@@ -80,6 +80,7 @@ dialog::backdrop { background: #000a; }
 #muteBig { min-height: 92px; font-size: 20px; } #muteBig[aria-pressed=true] { background: var(--go); color: var(--on-go); }
 .sounds { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px 30px; }
 .sound { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 14px; } .sound label { font-weight: 600; } .sound .meter { grid-column: 1 / -1; }
+.kind { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 10px; } .kind .check { flex: 1 1 200px; margin: 0; } .kind input[type=range] { flex: 0 1 120px; }
 .strip .sound { margin-bottom: 14px; } .strip .check:last-child, .strip .field:last-child { margin-bottom: 0; }
 .stream h2, #welcome h3 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 10px; }
@@ -114,7 +115,7 @@ textarea { font: inherit; color: inherit; background: var(--well); border: 1px s
   <h1>Onair</h1>
   <nav id="tabs" aria-label="Pages" hidden>
     <button data-tab="stream">Stream</button><button data-tab="scenes" id="scenesTab">Scenes</button><button data-tab="sound" id="soundTab">Sound</button><button data-tab="emotes">Emotes</button>
-    <button data-tab="avatar">Avatar</button><button data-tab="screens">Screens</button><button data-tab="more">More</button>
+    <button data-tab="avatar">Avatar</button><button data-tab="alerts">Alerts</button><button data-tab="screens">Screens</button><button data-tab="more">More</button>
   </nav>
   <div id="status" role="status"></div>
   <button id="rec" aria-pressed="false" hidden>Record</button>
@@ -158,6 +159,13 @@ textarea { font: inherit; color: inherit; background: var(--well); border: 1px s
     <div class="card"><h2>Recordings</h2>
       <label class="check"><input type="checkbox" data-set="split_tracks"> Record every sound on its own track too</label>
       <small class="dim">So you can change your voice and the game apart when you edit. The first track stays the whole mix, which most players use. It takes the sounds in use when a recording starts.</small></div>
+  </div></section>
+
+  <section data-page="alerts" hidden><div class="split"><div class="card"><h2>Show an alert for</h2><div id="kinds"></div></div>
+    <div><div class="card"><label class="check"><input type="checkbox" data-set="alerts.on"> <b>Show alerts</b></label>
+      <p class="dim">A card at the top of the picture, one at a time, in the colours of your screens. They come from Twitch, so log in first.</p>
+      <div class="field"><label for="alSecs">Seconds on screen</label><input id="alSecs" type="number" min="2" max="15" data-set="alerts.duration"></div>
+      <div class="field"><label for="alBig">Bigger alert for a cheer of at least this many bits</label><input id="alBig" type="number" min="1" max="1000000" data-set="alerts.big_bits"></div></div></div>
   </div></section>
 
   <section data-page="scenes" hidden>
@@ -244,6 +252,7 @@ textarea { font: inherit; color: inherit; background: var(--well); border: 1px s
         <label class="check"><input type="checkbox" data-set="screens.bar_follow"> Newest follower</label>
         <label class="check"><input type="checkbox" data-set="screens.bar_sub"> Latest sub</label>
         <label class="check"><input type="checkbox" data-set="screens.bar_cheer"> Latest cheer</label>
+        <label class="check"><input type="checkbox" data-set="screens.bar_donation"> Latest donation</label>
         <small class="dim">It appears after the first one while the app is open.</small>
       </div>
       <div class="card"><h2>When you stream</h2><p class="dim">Shown on Ending soon and Offline.</p><div id="plan"></div><button id="addPlan">Add a day</button></div>
@@ -496,7 +505,16 @@ $("strips").append(
   strip("computer", "Computer", "game_volume", { mode: "game" }),
   strip("computer", "Computer", "computer_volume", { mode: "phone console me", more: [["computer_on", "Stream this computer's sound (Discord, music)"]] }),
   strip("effects", "Emotes", "mixer.effects.volume", { filters: false }),
+  strip("alerts", "Alerts", "mixer.alerts.volume", { filters: false }),
   ...LINES.map((k) => strip(k, "Another microphone", `mixer.${k}.volume`, { line: true })));
+// ---- alerts: one row for each kind
+const KINDS = { follow: "New followers", sub: "Subs and gifted subs", bits: "Cheers", power_up: "Power-ups", raid: "Raids", streak: "Watch streaks", donation: "Donations" };
+$("kinds").append(...Object.entries(KINDS).map(([k, name]) => h("div", { className: "kind" },
+  h("label", { className: "check" }, h("input", { type: "checkbox", "data-set": `alerts.kinds.${k}.on` }), name),
+  h("button", { "aria-label": "Test " + name, onclick: act(async () => { await call(`/alerts/${k}/test`); toast("It shows in the preview on the Stream page, and to viewers when you are live."); }) }, "Test"),
+  h("button", { "data-sound": k, onclick: () => files(".mp3,.wav,.ogg", false, act(([f]) => call(`/alerts/${k}/sound?name=${encodeURIComponent(f.name)}`, "POST", f))) }),
+  h("button", { "data-nosound": k, "aria-label": "Remove sound of " + name, onclick: act(() => call(`/alerts/${k}/sound`, "DELETE")) }, "Remove"),
+  h("input", { type: "range", min: 0, max: 100, "data-set": `alerts.kinds.${k}.volume`, "aria-label": "Volume of " + name }))));
 for (const b of all("[data-mute]")) b.onclick = act(() => b.dataset.mute === "mic" ? call("/mute/" + !S.muted) : setMute(b.dataset.mute));
 const setMute = (key) => call("/settings", "POST", { mixer: { [key]: { mute: !S.settings.mixer[key].mute } } });
 function mixer() {
@@ -560,6 +578,7 @@ function show() {
   for (const b of all("[data-tab]")) b.dataset.tab === tab && !welcome ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   if (welcome) picker(); else if (seenShots.size || $("windows").dataset.key) { seenShots.clear(); delete $("windows").dataset.key; } // fresh pictures next time
   $("who").textContent = S.twitch.name ? `${S.twitch.name}: log out` : "Log in with Twitch";
+  for (const b of all("[data-sound]")) { const k = b.dataset.sound, has = !!s.alerts.kinds[k].sound, row = b.parentElement; b.textContent = has ? "Change sound" : "Add sound"; row.querySelector("[data-nosound]").hidden = row.querySelector("[type=range]").hidden = !has; }
   $("scenesTab").hidden = $("scenesBox").hidden = !s.advanced; $("soundTab").hidden = !s.mixing; if ((tab === "scenes" && !s.advanced) || (tab === "sound" && !s.mixing)) tab = "stream";
   for (const e of all("[data-mode]")) e.hidden = !e.dataset.mode.split(" ").includes(s.mode);
   for (const e of all("[data-set]")) if (e !== document.activeElement || e.type === "checkbox") put(e, get(e.dataset.set));
