@@ -86,13 +86,13 @@ dialog::backdrop { background: #000a; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 10px; }
 .tiles button { border-radius: 6px; min-height: 56px; border: 0; padding: 8px 14px; text-align: left; font-weight: 600; color: #fff; }
 .tiles button[aria-pressed=true] { outline: 3px solid var(--go); outline-offset: 2px; }
-[data-screen=none] { background: #c9746b; } .tiles [data-screen=none] { color: #21112b; } [data-screen=starting] { background: #2742c9; } [data-screen=brb] { background: #5b2a86; } [data-screen=ending] { background: #8a1f6d; } [data-screen=offline] { background: #2b2545; }
+.tiles [data-screen=none], .tiles [data-scene] { background: #c9746b; color: #21112b; overflow-wrap: anywhere; } [data-screen=starting] { background: #2742c9; } [data-screen=brb] { background: #5b2a86; } [data-screen=ending] { background: #8a1f6d; } [data-screen=offline] { background: #2b2545; }
 .keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; padding-bottom: 6px; }
 .key { position: relative; min-height: 116px; padding: 10px; border: 0; border-radius: 16px; background: #fff; color: #1b2a52; font-weight: 600; box-shadow: 0 5px 0 #0005; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 6px; }
 .key:active { transform: translateY(4px); box-shadow: 0 1px 0 #0005; } .key img { width: 64px; height: 64px; object-fit: contain; } .key span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .key em { position: absolute; top: 6px; left: 10px; font-style: normal; font-size: 13px; color: #51608a; } .key.add { background: none; color: var(--text); border: 2px dashed var(--line); box-shadow: none; justify-content: center; }
 #chatCard { flex: 1 1 250px; margin: 0; background: var(--well); display: flex; flex-direction: column; max-height: calc(100vh - 96px); min-height: 240px; }
-#welcome .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0 22px; } #welcome h2 { font-size: 28px; font-weight: 500; margin: 0; } #welcome h3 { font-size: 20px; margin: 30px 0 12px; }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0 22px; } #welcome h2 { font-size: 28px; font-weight: 500; margin: 0; } #welcome h3 { font-size: 20px; margin: 30px 0 12px; }
 .windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 20px; }
 .window { background: none; border: 0; border-radius: 6px; padding: 0; text-align: left; display: grid; gap: 8px; align-content: start; } .window > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .window .shot { aspect-ratio: 16/9; border-radius: 6px; background: var(--well); display: grid; place-items: center; font-size: 44px; color: var(--dim); overflow: hidden; } .window .shot img { width: 100%; height: 100%; object-fit: cover; }
@@ -108,6 +108,10 @@ dialog::backdrop { background: #000a; }
 .item { display: flex; gap: 6px; margin-bottom: 6px; } .item button { border-radius: 6px; padding: 8px 12px; } .item .wide { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 10px; }
 textarea { font: inherit; color: inherit; background: var(--well); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100%; resize: vertical; }
+.keyrow { display: flex; align-items: center; gap: 10px; min-height: 52px; border-top: 1px solid var(--line); } .keyrow:first-of-type { border-top: 0; } .keyrow { flex-wrap: wrap; padding: 4px 0; } .keyrow > span { flex: 1; min-width: 130px; overflow-wrap: anywhere; } .keyrow small { display: block; }
+.combo { display: flex; gap: 5px; align-items: center; background: none; border: 2px solid var(--line); min-height: 44px; padding: 4px 12px; } .combo[aria-pressed=true] { background: var(--go); color: var(--on-go); }
+kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min-width: 30px; text-align: center; padding: 7px 9px; border-radius: 7px; background: #fff; color: #1b2a52; box-shadow: 0 3px 0 #0005; }
+.keycards { columns: 2 400px; column-gap: 16px; } .keycards .card { break-inside: avoid; }
 </style>
 </head>
 <body>
@@ -148,7 +152,6 @@ textarea { font: inherit; color: inherit; background: var(--well); border: 1px s
         <div class="sound"><label for="micVol">You</label><input type="range" id="micVol" min="0" max="150" data-set="mic_volume"><button id="mute" aria-pressed="false">Mute</button><div class="meter"><i id="micLevel"></i></div></div>
         <div class="sound" id="gameSound"><label for="gameVol" id="gameVolName">Game</label><input type="range" id="gameVol" min="0" max="150" data-set="game_volume"><button id="muteGame" aria-pressed="false">Mute</button><div class="meter"><i id="gameLevel"></i></div></div>
       </div>
-      <div id="scenesBox"><h2>Scene</h2><div class="row" id="sceneButtons"></div></div>
       <div><h2 id="screensTitle">Viewers see</h2><div class="tiles" id="screenButtons"></div></div>
       <div id="keysBox"><h2>Pop an emote</h2><div class="keys" id="keys"></div></div>
     </div>
@@ -163,9 +166,13 @@ textarea { font: inherit; color: inherit; background: var(--well); border: 1px s
 
   <section data-page="alerts" hidden><div class="split"><div class="card"><h2>Show an alert for</h2><div id="kinds"></div></div>
     <div><div class="card"><label class="check"><input type="checkbox" data-set="alerts.on"> <b>Show alerts</b></label>
-      <p class="dim">A card at the top of the picture, one at a time, in the colours of your screens. They come from Twitch, so log in first.</p>
+      <p class="dim">A card at the top of the picture, one at a time, in the colours of your screens. They come from Twitch, so log in first. Tips come from Streamlabs, below.</p>
       <div class="field"><label for="alSecs">Seconds on screen</label><input id="alSecs" type="number" min="2" max="15" data-set="alerts.duration"></div>
-      <div class="field"><label for="alBig">Bigger alert for a cheer of at least this many bits</label><input id="alBig" type="number" min="1" max="1000000" data-set="alerts.big_bits"></div></div></div>
+      <div class="field"><label for="alBig">Bigger alert for a cheer of at least this many bits</label><input id="alBig" type="number" min="1" max="1000000" data-set="alerts.big_bits"></div></div>
+    <div class="card"><h2>Tips from Streamlabs</h2>
+      <p class="dim">On streamlabs.com open Settings, API Settings, API Tokens and copy "Your Socket API Token". Tips then show as donations, and on the top bar.</p>
+      <div class="field"><label for="tipToken">Socket API token</label><input id="tipToken" type="password" autocomplete="off" spellcheck="false"></div>
+      <div class="row"><span id="tipStatus" role="status"></span><button id="tipForget">Forget token</button></div></div></div>
   </div></section>
 
   <section data-page="scenes" hidden>
@@ -188,7 +195,7 @@ textarea { font: inherit; color: inherit; background: var(--well); border: 1px s
         <label class="check" style="margin: 0 0 0 auto"><input type="checkbox" id="cutEmote"> Remove background</label><button class="go" id="addEmote">Add pictures</button></div>
       <div class="pads" id="pads"></div>
       <p class="dim" id="noEmotes">Add a picture or GIF. Click it and it pops up on stream. Viewers can do the same by typing its command in chat.</p>
-      <small class="dim">Click to show. Ctrl+Shift+1 to 0 fire the first ten, Ctrl+Shift+M mutes the microphone.</small>
+      <small class="dim">Click to show. The first ten have keys too: see Shortcuts, under More.</small>
     </div>
     <div>
       <div class="card" id="emoteCard" hidden></div>
@@ -253,14 +260,21 @@ textarea { font: inherit; color: inherit; background: var(--well); border: 1px s
         <label class="check"><input type="checkbox" data-set="screens.bar_sub"> Latest sub</label>
         <label class="check"><input type="checkbox" data-set="screens.bar_cheer"> Latest cheer</label>
         <label class="check"><input type="checkbox" data-set="screens.bar_donation"> Latest donation</label>
-        <small class="dim">It appears after the first one while the app is open.</small>
+        <small class="dim">It hides while a screen like Starting soon covers the picture.</small>
       </div>
       <div class="card"><h2>When you stream</h2><p class="dim">Shown on Ending soon and Offline.</p><div id="plan"></div><button id="addPlan">Add a day</button></div>
     </div>
   </div></section>
 
+  <section data-page="shortcuts" hidden>
+    <div class="top"><h2>Shortcuts</h2><button id="resetKeys">Back to the standard keys</button></div>
+    <p class="dim" id="keysHelp"></p>
+    <div class="keycards" id="keycards"></div>
+  </section>
+
   <section data-page="more" hidden><div class="split">
     <div>
+    <div class="card"><h2>Shortcuts</h2><p class="dim">Keys for going live, muting, screens, scenes, emotes and more, also during a game.</p><button data-tab="shortcuts">See and change shortcuts</button></div>
     <div class="card"><h2>Where you stream</h2>
       <div class="field"><label for="site">Site</label><select id="site"><option value="twitch">Twitch</option><option value="youtube">YouTube</option><option value="other">Another site (Kick, Facebook…)</option></select></div>
       <div class="field" id="serverBox"><label for="server">Server address</label><input id="server" data-set="server" placeholder="rtmps://…" autocomplete="off" spellcheck="false"></div>
@@ -579,7 +593,7 @@ function show() {
   if (welcome) picker(); else if (seenShots.size || $("windows").dataset.key) { seenShots.clear(); delete $("windows").dataset.key; } // fresh pictures next time
   $("who").textContent = S.twitch.name ? `${S.twitch.name}: log out` : "Log in with Twitch";
   for (const b of all("[data-sound]")) { const k = b.dataset.sound, has = !!s.alerts.kinds[k].sound, row = b.parentElement; b.textContent = has ? "Change sound" : "Add sound"; row.querySelector("[data-nosound]").hidden = row.querySelector("[type=range]").hidden = !has; }
-  $("scenesTab").hidden = $("scenesBox").hidden = !s.advanced; $("soundTab").hidden = !s.mixing; if ((tab === "scenes" && !s.advanced) || (tab === "sound" && !s.mixing)) tab = "stream";
+  $("scenesTab").hidden = !s.advanced; $("soundTab").hidden = !s.mixing; if ((tab === "scenes" && !s.advanced) || (tab === "sound" && !s.mixing)) tab = "stream";
   for (const e of all("[data-mode]")) e.hidden = !e.dataset.mode.split(" ").includes(s.mode);
   for (const e of all("[data-set]")) if (e !== document.activeElement || e.type === "checkbox") put(e, get(e.dataset.set));
 
@@ -600,6 +614,7 @@ function show() {
   $("serverBox").hidden = s.site !== "other"; $("keyBox").hidden = s.site === "twitch";
   $("streamKey").placeholder = S.has_key ? "Saved. Paste a new one to replace it." : "Paste it here";
   $("siteHelp").textContent = { twitch: "Nothing to set up: just log in.", youtube: "Copy the stream key from YouTube Studio: Create, Go live, Stream.", other: "Your site shows both where you set up a stream. Anyone with the key can stream as you." }[s.site];
+  $("tipToken").placeholder = S.tips ? "Saved. Paste a new one to replace it." : "Paste it here"; if ($("tipStatus").textContent !== S.tips) $("tipStatus").textContent = S.tips; $("tipForget").hidden = !S.tips;
   $("recordDir").textContent = S.record_dir;
   // what you need while streaming comes first, the setup moves to the bottom
   if (on !== ($("words").parentElement.className === "main")) on ? document.querySelector(".stream > .main").append($("words")) : $("before").before($("words")); $("quick").hidden = !on; $("keysBox").hidden = !on;
@@ -622,11 +637,10 @@ function show() {
   const quiet = s.game_volume === 0 || (s.mixing && s.mixer[gameKey()].mute);
   $("muteGame").textContent = quiet ? "Unmute" : "Mute"; $("muteGame").setAttribute("aria-pressed", quiet); if (s.game_volume) gameBefore = s.game_volume;
   $("screensTitle").textContent = on ? "Viewers see" : "Start with";
-  for (const b of all("[data-screen]")) b.setAttribute("aria-pressed", b.dataset.screen === S.screen);
   const missing = { game: s.screen ? "" : "Click “nothing yet” and choose your game.", console: s.card ? "" : "Plug in your capture card, then click “nothing yet”.", me: s.camera ? "" : "Click “nothing yet” and choose your camera.", phone: "" }[s.mode];
   $("empty").textContent = missing || "";
   const now = [...S.advice.filter((m) => !(on && m === unheard && tab === "stream")).map((m) => [m, ""]), ...S.health.map((p) => [p.message, p.ok ? "" : "bad"]), 
-    ...(live === "failed" ? [[S.stream.message, "bad"]] : []), ...(S.record.phase === "failed" ? [[S.record.message, "bad"]] : []), ...(S.twitch.problem ? [[S.twitch.problem, "bad"]] : [])];
+    ...(live === "failed" ? [[S.stream.message, "bad"]] : []), ...(S.record.phase === "failed" ? [[S.record.message, "bad"]] : []), ...(S.twitch.problem ? [[S.twitch.problem, "bad"]] : []), ...(S.keys_problem ? [[S.keys_problem, "bad"]] : [])];
   // kept a few seconds, so a notice that comes and goes doesn't flicker
   for (const [m, c] of now) held.set(m, [c, Date.now()]);
   for (const [m, [, seen]] of held) if (Date.now() - seen > 4000) held.delete(m);
@@ -653,10 +667,99 @@ function show() {
   if (S.twitch.code) { $("code").textContent = S.twitch.code.code; if (!$("login").open) $("login").showModal(); } else if ($("login").open) $("login").close();
   $("spawn").value = S.spawn; $("remoteProblem").textContent = S.remote_problem;
   // Bigger lists are only rebuilt when something in them changed
-  const key = JSON.stringify([s.emotes.list, s.tuber, s.screens.character, s.screens.schedule, s.remote_on, picked]);
+  const key = JSON.stringify([s.shortcuts, s.emotes.list, s.tuber, s.screens.character, s.screens.schedule, s.remote_on, picked]);
   if (key !== drawn) { drawn = key; pads(); avatar(); plan(); remote(); }
-  fillChoices(); sentence(); scenes(); if (tab === "sound") mixer();
+  fillChoices(); sentence(); scenes(); if (tab === "sound") mixer(); if (tab === "shortcuts") shortcuts();
 }
+
+// ---- shortcuts
+let waiting = null, waitingEnds;
+const MODS = { Control: "Ctrl", Alt: "Alt", Shift: "Shift", Super: "Win" }, MAC = { Control: "\u2303", Alt: "\u2325", Shift: "\u21e7", Super: "\u2318" };
+/** The parts of a shortcut as they are printed on the keyboard. */
+function keyNames(action) {
+  const c = S.settings.shortcuts[action];
+  if (!c?.keys) return [];
+  return c.keys.split("+").map((p, i, all) => i < all.length - 1 ? (choices.os === "macos" ? MAC : MODS)[p]
+    : c.label || ({ ArrowUp: "\u2191", ArrowDown: "\u2193", ArrowLeft: "\u2190", ArrowRight: "\u2192" }[p] ?? p.replace(/^Key|^Digit/, "").replace("Numpad", "Num ")));
+}
+const keyText = (action) => { const n = keyNames(action); return n.length > 1 && S.settings.shortcuts[action].keys.startsWith("Control+Shift+") && n.length === 3 ? n[2] : n.join(choices.os === "macos" ? "" : "+"); };
+/** Keys as the app stores them; `problem` when they can't be used. Nothing while only Ctrl and the like are down. */
+function pressed(e) {
+  if (["Control", "Alt", "Shift", "Meta", "AltGraph", "OS"].includes(e.key)) return {};
+  const mods = [e.ctrlKey && "Control", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super"].filter(Boolean);
+  let code = e.code, label = "";
+  if (/^[a-z]$/i.test(e.key)) { // the letter on the key, not its place: Windows and Linux ask for letters, a Mac for places
+    label = e.key.toUpperCase();
+    if (choices.os !== "macos") code = "Key" + label;
+    if (code === "Key" + label) label = "";
+  } else if (/^Key/.test(code) && (/^[!-~]$/.test(e.key) || (choices.os === "macos" && e.altKey))) {
+    return { problem: e.altKey ? "Option changes letters into signs. Take Ctrl, Shift or Command." : "That key can't be used. Take a letter, a digit, an arrow or an F-key." };
+  }
+  const free = /^F([1-9]|1\d|2[0-4])$/.test(code);
+  if (!free && !(label && code === "Semicolon") && !/^(Key[A-Z]|(Digit|Numpad)\d|Arrow(Up|Down|Left|Right))$/.test(code)) return { problem: "That key can't be used. Take a letter, a digit, an arrow or an F-key." };
+  if (!free && mods.length < 2) return { problem: "Hold two of Ctrl, Alt, Shift and " + (choices.os === "macos" ? "Command" : "Win") + " with it, so you can still type. F-keys work alone." };
+  if (choices.os === "windows" && e.shiftKey && /^Numpad/.test(code)) return { problem: "Windows can't combine Shift with the number pad. Take Ctrl and Alt, or an F-key." };
+  if (!free && choices.os !== "macos" && !/^Numpad/.test(code) && mods.join() === "Control,Alt") return { problem: "Ctrl with Alt types signs like @ on many keyboards. Add Shift, or take Ctrl and Shift." };
+  return { keys: [...mods, code].join("+"), label };
+}
+function actions() {
+  const s = S.settings;
+  return [
+    ["Stream", [["go_live", "Go live"], ["end_stream", "End the stream"], ["record", "Start or stop recording"]]],
+    ["Sound", [["mute", "Mute or unmute your microphone"], ["mute_game", "Mute or unmute the game"]]],
+    ["What viewers see", [...(s.advanced ? s.scenes.map((c) => ["scene:" + c.id, c.name]) : []), ...Object.entries(SCREENS).filter(([id]) => id !== "none" || !s.advanced).map(([id, name]) => ["screen:" + id, name])]],
+    ["Show or hide", [...(s.advanced ? [] : [["camera", "Camera"]]), ["avatar", "Avatar"], ["bar", "Bar over the game"], ["alerts", "Alerts"], ["skip_alert", "Skip the alert on screen"]]],
+    ["Emotes", [["emote:random", "A random emote"], ...Array.from({ length: Math.min(100, Math.max(10, s.emotes.list.length)) }, (_, i) => ["emote:" + i, s.emotes.list[i]?.name || (s.emotes.list[i] ? "Emote " : "Empty place ") + (i + 1), s.emotes.list[i]?.file])]],
+  ];
+}
+function choose_keys(action) {
+  if (waiting && !action) call("/shortcuts/choosing/false").catch(() => {});
+  clearTimeout(waitingEnds); waiting = action;
+  if (action) { call("/shortcuts/choosing/true").catch((e) => toast(e.message)); waitingEnds = setTimeout(() => choose_keys(null), 12000); }
+  shortcuts();
+}
+const saveKeys = (patch) => call("/settings", "POST", { shortcuts: patch });
+function shortcuts() {
+  const groups = actions(), key = JSON.stringify([groups, S.settings.shortcuts, S.keys_everywhere, waiting, choices.os]);
+  if ($("keycards").dataset.key === key) return;
+  $("keycards").dataset.key = key;
+  const front = document.activeElement?.dataset?.combo, anywhere = S.keys_everywhere.length > 0 || waiting;
+  $("keysHelp").textContent = "Click a shortcut, then press the new keys. " + (anywhere ? "They work in every program, also during a game." : "On this system they only work while this window is in front.");
+  $("keycards").replaceChildren(...groups.map(([title, rows]) => h("div", { className: "card" }, h("h2", {}, title), ...rows.map(([id, name, file]) => {
+    const names = keyNames(id), now = waiting === id;
+    return h("div", { className: "keyrow" }, file ? h("img", { src: media(file), alt: "", width: 32, height: 32, style: "object-fit:contain" }) : "",
+      h("span", {}, name, names.length && anywhere && !waiting && !S.keys_everywhere.includes(id) ? h("small", { className: "dim" }, "Another program uses these keys, so they only work in this window.") : ""),
+      h("button", { className: "combo", "data-combo": id, "aria-pressed": now, "aria-label": `${name}: ${now ? "press the new keys" : names.join(" ") || "no shortcut"}. Change`, onclick: () => choose_keys(now ? null : id) },
+        ...(now ? ["Press the keys\u2026"] : names.length ? names.map((n) => h("kbd", {}, n)) : ["None"])),
+      h("button", { hidden: !names.length, "aria-label": "Remove shortcut of " + name, title: "Remove", onclick: act(() => saveKeys({ [id]: { keys: "", label: "" } })) }, "\u00d7"));
+  }))));
+  if (front) document.querySelector(`[data-combo="${CSS.escape(front)}"]`)?.focus();
+}
+addEventListener("blur", () => { if (waiting) choose_keys(null); });
+$("resetKeys").onclick = act(async () => { await call("/shortcuts/reset"); toast("The standard keys are back."); });
+addEventListener("pointerdown", (e) => { if (waiting && !e.target.closest?.("[data-combo]")) choose_keys(null); });
+addEventListener("keydown", (e) => {
+  if (!S) return;
+  if (waiting) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.repeat) return;
+    if (e.key === "Escape") return choose_keys(null);
+    const { keys, label, problem } = pressed(e), id = waiting;
+    if (problem) return toast(problem);
+    if (!keys) return;
+    const all = Object.fromEntries(actions().flatMap((g) => g[1])), before = Object.keys(S.settings.shortcuts).find((k) => k !== id && S.settings.shortcuts[k].keys === keys);
+    act(async () => {
+      await saveKeys({ ...(before ? { [before]: { keys: "", label: "" } } : {}), [id]: { keys, label } });
+      if (before) toast(`${all[before] || "Something else"} had these keys, and has none now.`);
+      choose_keys(null);
+    })();
+    return;
+  }
+  // keys the system did not give us for every program still work here
+  const { keys } = pressed(e), id = keys && Object.keys(S.settings.shortcuts).find((k) => S.settings.shortcuts[k].keys === keys);
+  if (!id || S.keys_everywhere.includes(id)) return;
+  e.preventDefault(); if (!e.repeat) act(() => call("/do/" + encodeURIComponent(id)))();
+}, true);
 
 // ---- scenes
 let chosen = null, dragging = false, sureScene = false;
@@ -678,13 +781,20 @@ const within = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 function resize(i, w) { const r = i.h / i.w; i.w = within(w, .05, Math.min(1 - i.x, (1 - i.y) / r)); i.h = i.w * r; }
 const setBox = (e, i) => Object.assign(e.style, { left: i.x * 100 + "%", top: i.y * 100 + "%", width: i.w * 100 + "%", height: i.h * 100 + "%" });
 function scenes() {
-  const s = S.settings;
+  const s = S.settings, tiles = $("screenButtons"), list = s.advanced ? s.scenes : [], made = JSON.stringify(list.map((c) => [c.id, c.name]));
+  // viewers see one thing: a scene, or a screen that covers it. So with scenes, those take the place of "Live picture"
+  if (tiles.dataset.key !== made) {
+    tiles.dataset.key = made;
+    for (const b of tiles.querySelectorAll("[data-scene]")) b.remove();
+    tiles.prepend(...list.map((c) => h("button", { "data-scene": c.id, onclick: act(async () => { chosen = null; await call("/settings", "POST", { scene: c.id }); await call("/screen/none"); }) }, c.name)));
+    tiles.querySelector("[data-screen=none]").hidden = list.length > 0;
+  }
+  for (const b of tiles.children) b.setAttribute("aria-pressed", b.dataset.scene ? S.screen === "none" && b.dataset.scene === s.scene : b.dataset.screen === S.screen);
   if (!s.advanced) return;
   const pickScene = (c) => h("button", { "aria-pressed": c.id === s.scene, onclick: act(() => { chosen = null; return call("/settings", "POST", { scene: c.id }); }) }, c.name);
   const names = JSON.stringify([s.scene, s.scenes.map((c) => [c.id, c.name])]);
   if ($("sceneTabs").dataset.key !== names) {
     $("sceneTabs").dataset.key = names; sureScene = false;
-    $("sceneButtons").replaceChildren(...s.scenes.map(pickScene));
     const id = crypto.randomUUID();
     $("sceneTabs").replaceChildren(...s.scenes.map(pickScene), h("button", { disabled: s.scenes.length >= 20, onclick: act(() => {
       chosen = null; return inTurn((list) => call("/settings", "POST", { scenes: [...list, { id, name: "Scene " + (list.length + 1), items: [{ source: { kind: "main" } }] }], scene: id })); }) }, "+ New scene"));
@@ -792,11 +902,11 @@ function pads() {
   const list = S.settings.emotes.list;
   $("noEmotes").hidden = list.length > 0;
   $("keys").replaceChildren(...list.map((e, i) => h("button", { className: "key", title: e.command ? "!" + e.command : e.name, onclick: act(() => call(`/emotes/${e.file}/fire`)) },
-    i < 10 ? h("em", {}, String((i + 1) % 10)) : "", h("img", { src: media(e.file), alt: "" }), h("span", {}, e.name || "Emote"))),
+    h("em", {}, keyText("emote:" + i)), h("img", { src: media(e.file), alt: "" }), h("span", {}, e.name || "Emote"))),
     h("button", { className: "key add", onclick: () => { tab = "emotes"; show(); } }, "Add an emote"));
   $("pads").replaceChildren(...list.map((e, i) => h("button", { className: "pad", "aria-pressed": e.file === picked, title: e.command ? "!" + e.command : e.name,
     onclick: act(async () => { picked = e.file; await call(`/emotes/${e.file}/fire`); }) },
-    i < 10 ? h("em", {}, String((i + 1) % 10)) : "", h("img", { src: media(e.file), alt: "", loading: "lazy" }), h("span", {}, e.name || "Emote"))));
+    h("em", {}, keyText("emote:" + i)), h("img", { src: media(e.file), alt: "", loading: "lazy" }), h("span", {}, e.name || "Emote"))));
   const e = list.find((x) => x.file === picked), card = $("emoteCard");
   card.hidden = !e;
   if (!e) return card.replaceChildren();
@@ -889,6 +999,8 @@ $("rec").onclick = act(async () => {
 });
 $("site").onchange = act((ev) => call("/settings", "POST", { site: ev.target.value }));
 $("streamKey").onchange = act(async (ev) => { await call("/settings", "POST", { stream_key: ev.target.value }); ev.target.value = ""; toast("Key saved."); });
+$("tipToken").onchange = act(async (ev) => { const v = ev.target.value.trim(); ev.target.value = ""; if (v) await call("/settings", "POST", { tip_token: v }); });
+$("tipForget").onclick = act(() => call("/settings", "POST", { tip_token: "" }));
 $("mute").onclick = $("muteBig").onclick = act(() => call("/mute/" + !S.muted));
 const gameKey = () => S.settings.mode === "game" ? "computer" : "sound";
 $("muteGame").onclick = act(() => {
@@ -907,13 +1019,6 @@ function askQuit() { $("quitTitle").textContent = ["off", "failed"].includes(S?.
 $("quitYes").onclick = () => window.ipc?.postMessage("quit");
 $("quitNo").onclick = () => $("quit").close();
 for (const id of [...LINES.map((k) => "pick" + k), "mic", "cam1", "cam2", "card"]) $(id).addEventListener("pointerdown", () => loadChoices().catch(() => {}));
-addEventListener("keydown", (e) => {  // where the system doesn't allow hotkeys during a game (Wayland)
-  if (!e.ctrlKey || !e.shiftKey || choices.os !== "linux" || !S) return;
-  const d = /^Digit(\d)$/.exec(e.code);
-  if (e.code === "KeyM") { e.preventDefault(); $("mute").click(); }
-  else if (d) { e.preventDefault(); const x = S.settings.emotes.list[(Number(d[1]) + 9) % 10]; if (x) act(() => call(`/emotes/${x.file}/fire`))(); }
-});
-
 document.addEventListener("visibilitychange", show);
 (async function loop(first = true) {
   if (first || !document.hidden) {

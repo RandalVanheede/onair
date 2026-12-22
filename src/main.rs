@@ -14,6 +14,7 @@ mod sound;
 mod sources;
 mod sprite;
 mod stream;
+mod tips;
 mod twitch;
 #[cfg(feature = "window")]
 mod window;
@@ -73,6 +74,8 @@ fn start() -> Result<(tokio::runtime::Runtime, Arc<server::App>), String> {
     let router = server::router(app.clone());
     rt.spawn(async move { axum::serve(listener, router).await });
     rt.spawn(server::run_remote(app.clone()));
+    let a = app.clone();
+    rt.spawn(async move { a.tips.run(a.engine.clone()).await });
     drop(_in);
     Ok((rt, app))
 }

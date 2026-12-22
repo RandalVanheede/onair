@@ -1,10 +1,11 @@
 //! The app's own pages and buttons, served to its window on this computer, and the optional phone remote.
 use crate::engine::{Engine, Role, decode};
 use crate::overlay::Screen;
-use crate::settings::{Emote, Item, Settings, Site, Source, command_of, random_key, safe_name};
+use crate::settings::{Emote, Item, Mode, Settings, Site, Source, command_of, default_shortcuts, is_token, random_key, safe_name};
 use crate::sources;
 use crate::sprite::{Sprite, remove_background};
 use crate::stream::Target;
+use crate::tips::Tips;
 use crate::twitch::{Cooldowns, Twitch, find, media_name};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
@@ -15,9 +16,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const REMOTE_PORT: u16 = 8791;
 const MAX_UPLOAD: usize = 20 << 20;
@@ -33,6 +35,30 @@ pub struct App {
     testing: std::sync::atomic::AtomicBool,
     pub remote: tokio::sync::Notify,
     remote_problem: Mutex<String>,
+    pub tips: Tips,
+    /// what to go back to after muting the game with a shortcut
+    game_before: Mutex<f64>,
+    /// how often the stream was ended, also while it was still starting
+    ends: std::sync::atomic::AtomicU64,
+    pub keys: Keys,
+}
+
+/// Shortcuts, between the page where you choose them and the window that asks the system for them.
+#[derive(Default)]
+pub struct Keys {
+    /// the actions whose keys work in every program; the others only work in our own window
+    pub everywhere: Mutex<BTreeSet<String>>,
+    /// since when the page waits for new keys; until then the old ones must not do anything
+    pub choosing: Mutex<Option<Instant>>,
+    /// what went wrong with the last one, for a while
+    problem: Mutex<Option<(Instant, String)>>,
+}
+
+impl Keys {
+    #[cfg(feature = "window")]
+    pub fn paused(&self) -> bool {
+        self.choosing.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+    }
 }
 
 type Shared = State<Arc<App>>;
@@ -98,6 +124,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/mute/{on}", post(mute))
         .route("/screen/{screen}", post(screen))
         .route("/again", post(again))
+        .route("/do/{action}", post(async |State(app): Shared, Path(action): Path<String>| press(app, &action).await))
+        .route("/shortcuts/choosing/{on}", post(choosing_keys))
+        .route("/shortcuts/reset", post(async |State(app): Shared| { app.engine.store.change(|s| s.shortcuts = default_shortcuts())?; ok() }))
         .route("/live/{what}", post(live))
         .route("/record/{what}", post(record))
         .route("/twitch/login", post(login))
@@ -134,6 +163,10 @@ impl App {
             testing: Default::default(),
             remote: tokio::sync::Notify::new(),
             remote_problem: Mutex::default(),
+            tips: Tips::default(),
+            game_before: Mutex::new(100.0),
+            ends: Default::default(),
+            keys: Keys::default(),
         })
     }
 
@@ -152,7 +185,7 @@ async fn state(State(app): Shared) -> Json<Value> {
     if problem.is_empty() && s.alerts.on && app.twitch.old_login.load(std::sync::atomic::Ordering::Relaxed) {
         problem = "Watch streaks and charity donations need a new Twitch permission: log out and log in again.".into();
     }
-    for secret in ["portal_token", "portal_tokens", "remote_key", "stream_key"] {
+    for secret in ["portal_token", "portal_tokens", "remote_key", "stream_key", "tip_token"] {
         shown.as_object_mut().map(|o| o.remove(secret));
     }
     Json(json!({
@@ -161,6 +194,9 @@ async fn state(State(app): Shared) -> Json<Value> {
         "record": e.record.status(),
         "record_dir": record_dir(&app),
         "has_key": !s.stream_key.is_empty(),
+        "keys_everywhere": *app.keys.everywhere.lock().unwrap(),
+        "keys_problem": app.keys.problem.lock().unwrap().as_ref().filter(|p| p.0.elapsed() < Duration::from_secs(10)).map(|p| &p.1),
+        "tips": *app.tips.status.lock().unwrap(),
         "testing": app.testing.load(std::sync::atomic::Ordering::Relaxed),
         "built": env!("BUILT").parse::<u64>().unwrap_or(0),
         "ready": e.measured.load(std::sync::atomic::Ordering::Relaxed),
@@ -212,12 +248,19 @@ async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
     if let Some(p) = patch.as_object_mut().filter(|_| moved) {
         p.entry("stream_key").or_insert("".into());
     }
+    if patch.get("tip_token").and_then(Value::as_str).is_some_and(|t| !is_token(t.trim())) {
+        return Err(Oops::from("That is not a Socket API token. It has only letters, digits, dots and dashes.".to_string()));
+    }
+    let token = patch.get("tip_token").is_some(); // the same one again means: try again
     app.engine.store.patch(patch)?;
     // pictures that left the scenes are not coming back; one that is still used somewhere stays
     let now = app.engine.store.get();
     let used = serde_json::to_string(&*now).unwrap_or_default();
     for file in scene_files(&s).filter(|f| !used.contains(f.as_str())) {
         delete_media(&app, file);
+    }
+    if token {
+        app.tips.changed.notify_one();
     }
     if s.alerts != now.alerts {
         app.engine.overlay.keep_alerts(|a| now.alerts.on && now.alerts.kinds[a.kind].on);
@@ -351,10 +394,85 @@ async fn record(State(app): Shared, Path(what): Path<String>) -> Answer {
     ok()
 }
 
+async fn choosing_keys(State(app): Shared, Path(on): Path<bool>) -> Answer {
+    *app.keys.choosing.lock().unwrap() = on.then(Instant::now);
+    ok()
+}
+
+#[cfg(feature = "window")]
+/// A shortcut pressed while another program has the keyboard: there is no button to show an error on.
+pub async fn press_from_afar(app: Arc<App>, action: String) {
+    let problem = press(app.clone(), &action).await.err().map(|e| (Instant::now(), e.1));
+    *app.keys.problem.lock().unwrap() = problem;
+}
+
+/// Does what a shortcut stands for; `is_action` in the settings lists them.
+async fn press(app: Arc<App>, action: &str) -> Answer {
+    let s = app.engine.store.get();
+    let me = || State(app.clone());
+    let flip = |patch: Value| settings(me(), Json(patch));
+    match action.split_once(':') {
+        Some(("screen", name)) => return screen(me(), Path(serde_json::from_value(json!(name)).map_err(|_| missing())?)).await,
+        Some(("scene", id)) => {
+            if !s.advanced || !s.scenes.iter().any(|c| c.id == id) {
+                return Err(missing());
+            }
+            let _ = flip(json!({"scene": id})).await?;
+            return screen(me(), Path(Screen::None)).await;
+        }
+        Some(("emote", "random")) => {
+            if let Some(e) = find(&s.emotes.list, "random", false) {
+                app.engine.fire(e)?;
+            }
+            return ok();
+        }
+        Some(("emote", n)) => {
+            // a key without an emote does nothing
+            if let Some(e) = n.parse().ok().and_then(|n: usize| s.emotes.list.get(n)) {
+                app.engine.fire(e)?;
+            }
+            return ok();
+        }
+        _ => {}
+    }
+    match action {
+        "go_live" => live(me(), Path("start".into())).await,
+        "end_stream" => live(me(), Path("stop".into())).await,
+        "record" => record(me(), Path(if app.engine.record.on() { "stop" } else { "start" }.into())).await,
+        "mute" => mute(me(), Path(!app.engine.muted.load(std::sync::atomic::Ordering::Relaxed))).await,
+        "mute_game" => {
+            let input = if s.mode == Some(Mode::Game) { "computer" } else { "sound" };
+            let quiet = s.game_volume == 0.0 || s.strip(input).is_some_and(|m| m.mute);
+            let before = if s.game_volume > 0.0 { s.game_volume } else { *app.game_before.lock().unwrap() };
+            *app.game_before.lock().unwrap() = before;
+            flip(if s.mixing {
+                json!({"game_volume": before, "mixer": {input: {"mute": !quiet}}})
+            } else {
+                json!({"game_volume": if quiet { before } else { 0.0 }})
+            })
+            .await
+        }
+        "camera" if s.advanced => Err(Oops::from("Your scenes decide where the camera is.".to_string())),
+        "camera" => flip(json!({"camera_on": !s.camera_on})).await,
+        "avatar" => flip(json!({"tuber": {"on": !s.tuber.on}})).await,
+        "bar" => flip(json!({"screens": {"bar": !s.screens.bar}})).await,
+        "alerts" => flip(json!({"alerts": {"on": !s.alerts.on}})).await,
+        "skip_alert" => {
+            app.engine.overlay.skip_alert();
+            ok()
+        }
+        _ => Err(missing()),
+    }
+}
+
 async fn live(State(app): Shared, Path(what): Path<String>) -> Answer {
     match what.as_str() {
-        "stop" => app.engine.stream.stop(),
+        "stop" => {
+            app.ends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            app.engine.stream.stop();
+        }
         "start" | "test" => {
+            let ends = app.ends.load(std::sync::atomic::Ordering::Relaxed);
             // a second click must not relabel the stream that is running
             if app.engine.stream.on() {
                 return ok();
@@ -372,6 +490,10 @@ async fn live(State(app): Shared, Path(what): Path<String>) -> Answer {
                 Err(_) if s.site != Site::Twitch => s.address()?,
                 Err(_) => app.twitch.address(what == "test").await?,
             };
+            // ended while Twitch was still answering
+            if app.ends.load(std::sync::atomic::Ordering::Relaxed) != ends {
+                return ok();
+            }
             app.engine.send(Target::Site(url))?;
             app.testing.store(what == "test", std::sync::atomic::Ordering::Relaxed);
         }

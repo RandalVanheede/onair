@@ -1,19 +1,16 @@
 //! The app window: a web page in the system's own browser engine, plus hotkeys that also work during a game.
-use crate::{APP_NAME, server::App};
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use crate::settings::Shortcut;
+use crate::{APP_NAME, server::{App, press_from_afar}};
+use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
-
-const DIGITS: [Code; 10] = [
-    Code::Digit1, Code::Digit2, Code::Digit3, Code::Digit4, Code::Digit5,
-    Code::Digit6, Code::Digit7, Code::Digit8, Code::Digit9, Code::Digit0,
-];
 
 enum Ask {
     Quit,
@@ -37,6 +34,44 @@ fn menu() -> muda::Result<(muda::Menu, muda::MenuId)> {
     let menu = Menu::with_items(&[&app, &edit, &window])?;
     menu.init_for_nsapp();
     Ok((menu, quit.id().clone()))
+}
+
+/// The shortcuts we got from the system.
+struct Grabbed {
+    manager: GlobalHotKeyManager,
+    held: HashMap<u32, (HotKey, String)>,
+    /// what they were made from
+    from: Option<BTreeMap<String, Shortcut>>,
+}
+
+impl Grabbed {
+    fn new(manager: GlobalHotKeyManager) -> Self {
+        Self { manager, held: HashMap::new(), from: None }
+    }
+
+    /// Asks for other keys when the settings changed. None at all while the user is choosing new ones.
+    fn follow(&mut self, app: &App) {
+        let s = app.engine.store.get();
+        let mut wanted = if app.keys.paused() { BTreeMap::new() } else { s.shortcuts.clone() };
+        wanted.retain(|action, k| !k.keys.is_empty() && (s.advanced || !action.starts_with("scene:")));
+        if self.from.as_ref() == Some(&wanted) {
+            return;
+        }
+        // only what changed: on Linux each one takes a moment
+        let mut asked: HashMap<u32, (HotKey, String)> =
+            wanted.iter().filter_map(|(action, k)| k.keys.parse::<HotKey>().ok().map(|key| (key.id(), (key, action.clone())))).collect();
+        self.held.retain(|id, held| {
+            let stays = asked.remove(id).map(|(_, action)| held.1 = action).is_some();
+            if !stays {
+                let _ = self.manager.unregister(held.0);
+            }
+            stays
+        });
+        // another program may already have it
+        self.held.extend(asked.into_iter().filter(|(_, (key, _))| self.manager.register(*key).is_ok()));
+        *app.keys.everywhere.lock().unwrap() = self.held.values().map(|h| h.1.clone()).collect();
+        self.from = Some(wanted);
+    }
 }
 
 pub fn run(started: Result<(tokio::runtime::Runtime, Arc<App>), String>) {
@@ -73,20 +108,12 @@ pub fn run(started: Result<(tokio::runtime::Runtime, Arc<App>), String>) {
     let view = page.build(&window);
     let view = view.expect("the system's web view works");
 
-    // On Wayland the system doesn't allow these; the page listens to the same keys while it has focus
-    let keys = GlobalHotKeyManager::new().ok();
-    let combo = Modifiers::CONTROL | Modifiers::SHIFT;
-    let pads: Vec<HotKey> = DIGITS.iter().map(|d| HotKey::new(Some(combo), *d)).collect();
-    let mute = HotKey::new(Some(combo), Code::KeyM);
-    if let Some(k) = &keys {
-        for h in pads.iter().chain([&mute]) {
-            let _ = k.register(*h); // another program may already use it
-        }
-    }
+    // Wayland doesn't pass keys on to programs in the background; there the page listens while it has focus
+    let mut keys = if std::env::var_os("WAYLAND_DISPLAY").is_some() { None } else { GlobalHotKeyManager::new().ok() }.map(Grabbed::new);
     #[cfg(target_os = "macos")]
     let menu = menu().inspect_err(|e| eprintln!("menu: {e}")).ok();
     events.run(move |event, _, flow| {
-        let _ = (&keys, &window);
+        let _ = &window;
         #[allow(unused_mut)]
         let mut asked = matches!(event, Event::WindowEvent { event: WindowEvent::CloseRequested, .. });
         #[cfg(target_os = "macos")]
@@ -95,14 +122,11 @@ pub fn run(started: Result<(tokio::runtime::Runtime, Arc<App>), String>) {
         }
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50));
         let app = started.as_ref().ok().map(|(_, app)| app);
-        while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
-            let Some(app) = app.filter(|_| e.state() == HotKeyState::Pressed) else { continue };
-            if e.id() == mute.id() {
-                app.engine.muted.fetch_xor(true, Relaxed);
-                app.engine.volumes();
-            } else if let Some(i) = pads.iter().position(|p| p.id() == e.id()) {
-                if let Some(emote) = app.engine.store.get().emotes.list.get(i) {
-                    let _ = app.engine.fire(emote);
+        if let (Some(keys), Some((rt, app))) = (&mut keys, started.as_ref().ok()) {
+            keys.follow(app);
+            while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
+                if let Some(action) = keys.held.get(&e.id()).filter(|_| e.state() == HotKeyState::Pressed) {
+                    rt.spawn(press_from_afar(app.clone(), action.1.clone()));
                 }
             }
         }

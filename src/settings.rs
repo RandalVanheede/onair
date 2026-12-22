@@ -105,9 +105,23 @@ pub struct Settings {
     pub server: String,
     /// for every site but Twitch, which gives us the key itself
     pub stream_key: String,
+    /// Streamlabs' "Socket API Token"; with it, tips become alerts
+    pub tip_token: String,
     pub remote_on: bool,
     pub remote_key: String,
     pub link_key: String,
+    /// what a key does, by action (see `is_action`)
+    pub shortcuts: BTreeMap<String, Shortcut>,
+}
+
+/// Keys like "Control+Shift+KeyM": modifiers in the order of `MODIFIERS`, then the place of the key on the keyboard.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Shortcut {
+    /// "" = none
+    pub keys: String,
+    /// what is printed on the key, where that differs per country
+    pub label: String,
 }
 
 impl Default for Settings {
@@ -145,9 +159,11 @@ impl Default for Settings {
             site: Site::Twitch,
             server: String::new(),
             stream_key: String::new(),
+            tip_token: String::new(),
             remote_on: false,
             remote_key: random_key(),
             link_key: random_key(),
+            shortcuts: default_shortcuts(),
         }
     }
 }
@@ -519,9 +535,27 @@ impl Settings {
         self.portal_tokens.retain(|pick, _| used(pick));
     }
 
+    fn clean_shortcuts(&mut self) {
+        let scenes = &self.scenes;
+        self.shortcuts.retain(|k, _| is_action(k) || k.strip_prefix("scene:").is_some_and(|id| scenes.iter().any(|c| c.id == id)));
+        let mut used = std::collections::HashSet::new();
+        for s in self.shortcuts.values_mut() {
+            if !keys_work(&s.keys) || !used.insert(s.keys.clone()) {
+                s.keys.clear();
+            }
+            if s.keys.is_empty() || s.label.chars().count() > 1 || s.label.chars().any(|c| !c.is_alphanumeric()) {
+                s.label.clear();
+            }
+        }
+    }
+
     fn clean(&mut self) {
         for v in [&mut self.server, &mut self.stream_key] {
             *v = v.trim().chars().take(500).collect();
+        }
+        self.tip_token = self.tip_token.trim().into();
+        if !is_token(&self.tip_token) {
+            self.tip_token.clear();
         }
         let corners = ["bottom-left", "bottom-right", "top-left", "top-right"];
         one_of(&mut self.camera_corner, &corners);
@@ -535,6 +569,7 @@ impl Settings {
             *v = if v.is_finite() { v.clamp(0.0, 150.0) } else { 100.0 };
         }
         self.clean_scenes();
+        self.clean_shortcuts();
         one_of(&mut self.talk_to, &["viewers", "discord", "party"]);
         for key in [&mut self.remote_key, &mut self.link_key] {
             if key.len() < 16 {
@@ -684,6 +719,52 @@ impl Store {
     }
 }
 
+pub const MODIFIERS: [&str; 4] = ["Control", "Alt", "Shift", "Super"];
+
+pub fn default_shortcuts() -> BTreeMap<String, Shortcut> {
+    let of = |action: String, key: &str| (action, Shortcut { keys: format!("Control+Shift+{key}"), label: String::new() });
+    (0..10).map(|n| of(format!("emote:{n}"), &format!("Digit{}", (n + 1) % 10))).chain([of("mute".into(), "KeyM")]).collect()
+}
+
+/// Everything a key can do, except "scene:" with the id of a scene. "emote:0" is the first emote in the list.
+pub fn is_action(name: &str) -> bool {
+    const PLAIN: [&str; 16] = [
+        "go_live", "end_stream", "record", "mute", "mute_game", "screen:none", "screen:starting", "screen:brb", "screen:ending", "screen:offline",
+        "camera", "avatar", "bar", "alerts", "skip_alert", "emote:random",
+    ];
+    PLAIN.contains(&name) || name.strip_prefix("emote:").and_then(|n| n.parse().ok().filter(|i: &usize| i.to_string() == n)).is_some_and(|n| n < 100)
+}
+
+/// These keys are taken from every other program, so they must be ones nobody needs for typing.
+fn keys_work(keys: &str) -> bool {
+    let mut parts: Vec<&str> = keys.split('+').collect();
+    let key = parts.pop().unwrap_or_default();
+    let mut order = MODIFIERS.iter();
+    if !parts.iter().all(|p| order.any(|m| m == p)) {
+        return false;
+    }
+    if keys == "Alt+F4" {
+        return false; // closes programs
+    }
+    if key.strip_prefix('F').is_some_and(|n| (1..=24).any(|i: u8| i.to_string() == n)) {
+        return true;
+    }
+    let one = |start: &str, ok: fn(&u8) -> bool| key.strip_prefix(start).is_some_and(|k| k.len() == 1 && k.bytes().all(|b| ok(&b)));
+    let known = one("Key", u8::is_ascii_uppercase) || one("Digit", u8::is_ascii_digit) || one("Numpad", u8::is_ascii_digit)
+        || ["Semicolon", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].contains(&key);
+    // Semicolon is the M of French and Belgian Macs. Windows reads Shift with a numpad digit as another key
+    if cfg!(windows) && parts.contains(&"Shift") && key.starts_with("Numpad") {
+        return false;
+    }
+    // Control with Alt types @ and # on many keyboards
+    known && parts.len() >= 2 && (cfg!(target_os = "macos") || key.starts_with("Numpad") || parts != ["Control", "Alt"])
+}
+
+/// Something that can go in a web address as it is, or nothing.
+pub fn is_token(s: &str) -> bool {
+    s.len() <= 2000 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+}
+
 /// Through a temp file, so a crash can't truncate it, and readable by this user only (it holds keys and logins).
 pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -707,6 +788,11 @@ mod tests {
     fn other_sites_need_a_real_address_and_a_key() {
         let mut s = Settings { site: Site::Youtube, ..Settings::default() };
         assert!(s.address().unwrap_err().contains("stream key"));
+        for (given, kept) in [(" ab.C-d_1 ", "ab.C-d_1"), ("a&b", ""), ("https://x", ""), ("é", "")] {
+            s.tip_token = given.into();
+            s.clean();
+            assert_eq!(s.tip_token, kept);
+        }
         s.stream_key = " ab-cd ".into();
         s.clean();
         assert_eq!(s.address().unwrap(), "rtmps://a.rtmps.youtube.com:443/live2/ab-cd");
@@ -740,6 +826,27 @@ mod tests {
         assert_eq!((i.len(), i[0].x, i[0].h), (1, 0.5, 0.5));
         assert!(s.scenes[0].id != s.scenes[1].id && i[0].id != "a" && s.scene == "a");
         assert_eq!((s.scenes[1].name.as_str(), s.portal_tokens.len()), ("Scene", 0));
+    }
+
+    #[test]
+    fn shortcuts_never_take_a_key_someone_types_with() {
+        for good in ["F5", "Shift+F24", "Control+Shift+KeyM", "Alt+Shift+Digit0", "Control+Super+Numpad3", "Shift+Super+ArrowUp"] {
+            assert!(keys_work(good), "{good}");
+        }
+        for bad in ["", "Alt+F4", "KeyA", "F0", "F25", "F05", "Shift+KeyA", "Control+KeyC", "Shift+Control+KeyA", "Control+Control+KeyA", "Control+Shift", "Control+Shift+Keya", "Control+Shift+Key", "Control+Shift+Escape"] {
+            assert!(!keys_work(bad), "{bad}");
+        }
+        let mut s = Settings::default();
+        let key = |keys: &str, label: &str| Shortcut { keys: keys.into(), label: label.into() };
+        s.shortcuts.insert("record".into(), key("F9", "<b>"));
+        s.shortcuts.insert("skip_alert".into(), key("F9", "")); // the same key twice
+        s.shortcuts.insert("scene:gone".into(), key("F8", ""));
+        s.shortcuts.insert("nonsense".into(), key("F7", ""));
+        s.shortcuts.insert("emote:007".into(), key("F6", ""));
+        s.clean();
+        assert_eq!((&s.shortcuts["record"], &s.shortcuts["skip_alert"]), (&key("F9", ""), &key("", "")));
+        assert_eq!(s.shortcuts.len(), 13);
+        assert_eq!(s.shortcuts["emote:9"].keys, "Control+Shift+Digit0");
     }
 
     #[test]

@@ -49,7 +49,8 @@ the permissions, unless its signature changes (for example your first Apple cert
 | `src/stream.rs`, `src/encoder.rs` | sending to a streaming site or a file, choosing quality |
 | `src/sound.rs` | sound filters |
 | `src/overlay.rs`, `src/alerts.rs` | emotes, avatar, screens, alerts |
-| `src/twitch.rs`, `src/server.rs` | Twitch, the app's page and phone remote |
+| `src/twitch.rs`, `src/tips.rs` | Twitch, tips from Streamlabs |
+| `src/server.rs` | the app's page and phone remote |
 | `ui/` | what the user sees |
 
 ## Recording
@@ -69,7 +70,14 @@ has a picture, after 10 seconds at most, so viewers see no black gap.
 
 Off by default: **Alerts, Show alerts**. Followers, subs, cheers, power-ups, raids, watch streaks and charity donations from
 Twitch each get a card at the top of the picture, one at a time, with your own sound if you add one. A login from an older
-version has to log out and in once for watch streaks and charity donations. Not tried with real Twitch events yet.
+version has to log out and in once for watch streaks and charity donations. Tips come from Streamlabs once you paste your Socket API token on the
+same page. Not tried with real Twitch or Streamlabs events yet.
+
+## Shortcuts
+
+**More, See and change shortcuts** lists a key for everything: going live, recording, muting, screens, scenes, emotes and what is
+shown. Only muting (Ctrl+Shift+M) and the first ten emotes (Ctrl+Shift+1 to 0) have one from the start. They work during a game
+too, except on Wayland.
 
 ## Mixer
 

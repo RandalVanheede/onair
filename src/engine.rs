@@ -279,6 +279,11 @@ impl Engine {
         self.heard[&role].get()
     }
 
+    /// How loud viewers hear you, which is what the avatar talks along with.
+    fn voice(&self, s: &Settings) -> f32 {
+        if self.muted.load(Relaxed) || s.mic_volume == 0.0 || s.strip("mic").is_some_and(|m| m.mute) { 0.0 } else { self.level(Role::Mic) }
+    }
+
     /// Threads for scenes and extra microphones exist only once somebody uses those. Call after anything that could switch them on.
     pub fn start_extras(self: &Arc<Self>) {
         let s = self.store.get();
@@ -824,7 +829,7 @@ impl Engine {
                     map = Pixmap::new(tier.w as u32, tier.h as u32);
                 }
                 if let Some(m) = &mut map {
-                    let (back, areas) = self.overlay.draw(m, self.now(), self.level(Role::Mic));
+                    let (back, areas) = self.overlay.draw(m, self.now(), self.voice(&s));
                     if let Some(p) = back.as_ref().filter(|p| !kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.0, p) && k.1 == tier.w)) {
                         kept = Some((p.clone(), tier.w, Arc::new(mix::still(p, tier.w, tier.h))));
                     }

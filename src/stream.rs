@@ -179,8 +179,19 @@ impl Stream {
         !matches!(self.status.lock().unwrap().0, Phase::Off | Phase::Failed)
     }
 
+    /// News from a running output. Once it was stopped nobody wants to hear that it just went live.
+    fn tell(&self, stop: &AtomicBool, phase: Phase, message: &str) {
+        let s = self.status.lock().unwrap();
+        if !stop.load(Relaxed) {
+            Self::put(s, phase, message);
+        }
+    }
+
     fn set(&self, phase: Phase, message: &str) {
-        let mut s = self.status.lock().unwrap();
+        Self::put(self.status.lock().unwrap(), phase, message);
+    }
+
+    fn put(mut s: std::sync::MutexGuard<(Phase, String, Option<Instant>)>, phase: Phase, message: &str) {
         s.0 = phase;
         s.1 = message.into();
         if phase == Phase::Live && s.2.is_none() {
@@ -225,7 +236,7 @@ impl Stream {
         let file = matches!(target, Target::Folder(..));
         while !stop.load(Relaxed) {
             let Some((encoder, tier)) = quality() else {
-                return self.set(Phase::Failed, "This computer has no working video encoder.");
+                return self.tell(&stop, Phase::Failed, "This computer has no working video encoder.");
             };
             let mut planned = false;
             // a file has no internet to squeeze through, and people edit and upload it again
@@ -234,7 +245,7 @@ impl Stream {
                 Err(e) => {
                     eprintln!("{e}");
                     if file {
-                        return self.set(Phase::Failed, &e);
+                        return self.tell(&stop, Phase::Failed, &e);
                     }
                     failures += 1;
                 }
@@ -272,12 +283,12 @@ impl Stream {
             }
             // trying again would only leave a trail of broken files
             if file && !planned {
-                return self.set(Phase::Failed, NO_FILE);
+                return self.tell(&stop, Phase::Failed, NO_FILE);
             }
             if !was_live && failures >= 4 {
-                return self.set(Phase::Failed, "Could not start the stream. Check your internet connection, and the stream key if you typed one.");
+                return self.tell(&stop, Phase::Failed, "Could not start the stream. Check your internet connection, and the stream key if you typed one.");
             }
-            self.set(if was_live { Phase::Reconnecting } else { Phase::Connecting }, "");
+            self.tell(&stop, if was_live { Phase::Reconnecting } else { Phase::Connecting }, "");
             if !planned {
                 let until = Instant::now() + Duration::from_secs(failures.clamp(1, 10) as u64);
                 while Instant::now() < until && !stop.load(Relaxed) {
@@ -317,7 +328,7 @@ impl Stream {
             sent = total;
             if !live && total > 20_000 {
                 live = true;
-                self.set(Phase::Live, "");
+                self.tell(stop, Phase::Live, "");
             }
             if moved.elapsed() > Duration::from_secs(15) {
                 eprintln!("stream: nothing sent for 15 seconds");
@@ -373,6 +384,17 @@ impl Stream {
 mod tests {
     use super::*;
     use crate::encoder::{TIERS, choose};
+
+    #[test]
+    fn a_stopped_stream_never_says_it_is_live() {
+        let (s, stop) = (Stream::new(), AtomicBool::new(false));
+        s.tell(&stop, Phase::Live, "");
+        assert!(s.on());
+        stop.store(true, Relaxed);
+        s.set(Phase::Off, "");
+        s.tell(&stop, Phase::Live, "");
+        assert!(!s.on());
+    }
 
     #[test]
     fn a_recording_is_playable_and_a_new_quality_gets_its_own_file() {

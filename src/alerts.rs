@@ -1,4 +1,4 @@
-//! Alerts for followers, subs, cheers and the like: what Twitch tells us, made ready to show.
+//! Alerts for followers, subs, cheers, tips and the like: what Twitch and Streamlabs tell us, made ready to show.
 use serde::Serialize;
 use serde_json::Value;
 
@@ -97,6 +97,26 @@ pub fn from_twitch(event: &str, e: &Value, big_bits: u64) -> Option<Alert> {
     Some(Alert { kind, title: title.into(), name, detail, big })
 }
 
+/// The tips in a Streamlabs event, and whether it held a test or a replay, which must not become the latest donation.
+/// Follows, subs and cheers come from Twitch itself, so they are not taken from here too.
+pub fn from_streamlabs(e: &Value) -> (Vec<Alert>, bool) {
+    let ours = e["type"] == "donation" && (e["for"].is_null() || e["for"] == "streamlabs");
+    let (mut tips, mut test) = (vec![], false);
+    for m in e["message"].as_array().into_iter().flatten().filter(|_| ours).take(50) {
+        let set = |k: &str| !matches!(&m[k], Value::Null | Value::Bool(false)) && m[k] != 0;
+        if set("isTest") || set("repeat") {
+            test = true;
+            continue;
+        }
+        let ready = or(short(&m["formatted_amount"], 40), &short(&m["formattedAmount"], 40));
+        let plain = m["amount"].as_f64().map(|a| format!("{a:.2}")).unwrap_or_else(|| short(&m["amount"], 20));
+        let detail = or(ready, format!("{plain} {}", short(&m["currency"], 3)).trim()).chars().take(40).collect();
+        let name = or(or(short(&m["name"], 40), &short(&m["from"], 40)), "Anonymous");
+        tips.push(Alert { kind: "donation", title: "Donation".into(), name, detail, big: false });
+    }
+    (tips, test)
+}
+
 /// For the Test buttons.
 pub fn sample(kind: &str) -> Option<Alert> {
     let (title, detail) = match kind {
@@ -116,6 +136,23 @@ pub fn sample(kind: &str) -> Option<Alert> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn streamlabs_tips_become_alerts() {
+        let of = |e: Value| {
+            let (tips, test) = from_streamlabs(&e);
+            (tips.into_iter().map(|a| (a.name, a.detail)).collect::<Vec<_>>(), test)
+        };
+        let is = |n: &str, d: &str| (vec![(n.to_string(), d.to_string())], false);
+        assert_eq!(of(json!({"type": "donation", "message": [{"name": "Ann", "amount": "5", "formatted_amount": "€5.00"}]})), is("Ann", "€5.00"));
+        assert_eq!(of(json!({"type": "donation", "for": "streamlabs", "message": [{"from": "Bo", "amount": 5, "currency": "EUR"}]})), is("Bo", "5.00 EUR"));
+        assert_eq!(of(json!({"type": "donation", "message": [{"amount": "3.10", "isTest": false}]})), is("Anonymous", "3.10"));
+        assert_eq!(of(json!({"type": "donation", "message": [{"name": "Ann", "isTest": true}, {"name": "Bo", "repeat": 1}]})), (vec![], true));
+        assert_eq!(from_streamlabs(&json!({"type": "donation", "message": [{"amount": 1e300}]})).0[0].detail.len(), 40);
+        for other in [json!({"type": "follow", "for": "twitch_account", "message": [{"name": "Ann"}]}), json!({"type": "donation", "message": "x"}), json!(null), json!([1])] {
+            assert_eq!(of(other), (vec![], false));
+        }
+    }
 
     #[test]
     fn twitch_events_become_alerts() {

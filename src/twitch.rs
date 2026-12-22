@@ -408,6 +408,7 @@ impl Twitch {
                         Some("session_welcome") if !moved => {
                             let session = v["payload"]["session"]["id"].as_str().unwrap_or_default();
                             self.subscribe(session).await;
+                            self.newest_follower(&engine).await;
                         }
                         Some("session_reconnect") => {
                             if let Some(u) = v["payload"]["session"]["reconnect_url"].as_str() {
@@ -431,6 +432,18 @@ impl Twitch {
             url = next;
             if url == FIRST {
                 tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+
+    /// Twitch only tells about new followers, so the first time we ask who came last.
+    async fn newest_follower(&self, engine: &Engine) {
+        if !engine.store.get().screens.follow.is_empty() {
+            return;
+        }
+        if let Ok(v) = self.api(Method::GET, "channels/followers", &[("first", "1")], None).await {
+            if let Some(a) = alerts::from_twitch("channel.follow", &v["data"][0], 0).filter(|_| v["data"][0].is_object()) {
+                let _ = engine.store.change(|s| s.screens.follow = a.name);
             }
         }
     }

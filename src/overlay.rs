@@ -197,6 +197,12 @@ impl Overlay {
         self.queue.lock().unwrap().retain(keep);
     }
 
+    /// Takes away the alert on screen; the next one follows.
+    pub fn skip_alert(&self) {
+        self.state.lock().unwrap().alert = None;
+        self.alert_turn.fetch_add(1, Relaxed);
+    }
+
     /// The alert that starts now, if any, and for how many seconds it shows. Ask before every drawing.
     pub fn next_alert(&self, now: f64) -> Option<(Alert, f32)> {
         let mut state = self.state.lock().unwrap();
@@ -900,7 +906,7 @@ fn hex(v: &str) -> Color {
 
 fn escape(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')) // not allowed in XML
         .map(|c| match c {
             '&' => "&amp;".into(),
             '<' => "&lt;".into(),
@@ -992,8 +998,8 @@ fn top_bar(s: &Screens) -> Option<(String, f32)> {
         (s.bar_donation, "Latest donation", s.donation.as_str()),
     ]
     .into_iter()
-    .filter(|(on, _, text)| *on && !text.is_empty())
-    .map(|(_, label, text)| (label, text))
+    .filter(|(on, ..)| *on)
+    .map(|(_, label, text)| (label, if text.is_empty() { "no one yet" } else { text }))
     .collect();
     if items.is_empty() {
         return None;
@@ -1129,7 +1135,7 @@ mod tests {
     fn alerts_take_turns_and_fit_wide_and_tall() {
         let (o, _) = overlay();
         let mut long = crate::alerts::sample("bits").unwrap();
-        long.name = "<b>&W".repeat(8);
+        long.name = "<b>&W\u{FFFF}".repeat(8);
         o.alert(long);
         o.alert(crate::alerts::sample("follow").unwrap());
         let (first, hold) = o.next_alert(0.0).unwrap();
@@ -1142,6 +1148,17 @@ mod tests {
         assert_eq!(o.next_alert(10.0).unwrap().0.kind, "follow");
         let mut map = Pixmap::new(640, 360).unwrap();
         assert!(o.next_alert(20.0).is_none() && o.draw(&mut map, 20.0, 0.0).1.is_empty());
+    }
+
+    #[test]
+    fn the_bar_shows_before_anyone_followed() {
+        let mut s = Screens { bar_sub: false, ..Screens::default() };
+        let (svg, _) = top_bar(&s).unwrap();
+        assert_eq!((svg.matches("no one yet").count(), svg.contains("Latest sub")), (3, false));
+        s.follow = "<Ann>".into();
+        assert!(top_bar(&s).unwrap().0.contains("&lt;Ann&gt;"));
+        (s.bar_follow, s.bar_cheer, s.bar_donation) = (false, false, false);
+        assert!(top_bar(&s).is_none());
     }
 
     #[test]
