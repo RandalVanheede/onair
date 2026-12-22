@@ -1,0 +1,71 @@
+# Not run yet: push to GitHub to try it. Builds, tests and packages for the three systems.
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Make the .deb
+        run: |
+          p=pkg; mkdir -p $p/DEBIAN $p/usr/bin $p/usr/share/applications
+          cp target/release/onair $p/usr/bin/
+          printf '[Desktop Entry]\nType=Application\nName=Onair\nExec=onair\nCategories=AudioVideo;\n' > $p/usr/share/applications/onair.desktop
+          cat > $p/DEBIAN/control <<EOF
+          Package: onair
+          Version: 0.1.0
+          Architecture: amd64
+          Maintainer: Onair <noreply@example.com>
+          Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libxdo3, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-libav, gstreamer1.0-pipewire, gstreamer1.0-pulseaudio
+          Description: Go live on Twitch without learning streaming software
+          EOF
+          dpkg-deb --root-owner-group --build $p onair_amd64.deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: onair-linux, path: onair_amd64.deb }
+  windows:
+    runs-on: windows-latest
+    env:
+      GST: C:\gstreamer\1.0\msvc_x86_64
+      VER: 1.28.9
+      SUM: ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076 # of that version
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install GStreamer
+        shell: pwsh
+        run: |
+          $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:VER/msvc/gstreamer-1.0-msvc-x86_64-$env:VER.exe"
+          curl.exe -sSfLo gst.exe $url
+          if ((Get-FileHash gst.exe -Algorithm SHA256).Hash -ne $env:SUM) { throw "bad download" }
+          Start-Process .\gst.exe -Wait -ArgumentList "/VERYSILENT /NORESTART /ALLUSERS /TYPE=devel /DIR=$env:GST"
+          "$env:GST\bin" >> $env:GITHUB_PATH
+          "PKG_CONFIG_PATH=$env:GST\lib\pkgconfig" >> $env:GITHUB_ENV
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Make the folder to ship
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target\release\onair.exe, "$env:GST\bin\*.dll" dist
+          Copy-Item "$env:GST\lib\gstreamer-1.0" dist\gstreamer-1.0 -Recurse -Filter *.dll
+          if (Test-Path "$env:GST\lib\gio\modules") { Copy-Item "$env:GST\lib\gio\modules" dist\gio-modules -Recurse }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: onair-windows, path: dist }
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash scripts/build-mac.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: onair-macos, path: onair-macos.zip }

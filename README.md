@@ -1,0 +1,91 @@
+# Onair
+
+Go live on Twitch, YouTube or any RTMP site, or record, without learning streaming software. Choose **PC game**, **Android phone**, **Console** or **Just me**,
+then **Go live**. Quality, encoder, sound mixing and reconnecting are automatic.
+
+Includes the Emote Deck features, drawn straight into the picture (no browser sources): emotes with sound and chat
+commands, a PNGtuber avatar, stream screens, a top bar with newest follower / sub / cheer, and a phone remote.
+
+## Status
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| Compiles | yes | type-checked only | type-checked only |
+| Unit tests | pass | not run | not run |
+| Streaming, recording | tested with test sources, to a local server and to a file | not tested | not tested |
+
+Not tested anywhere yet: real Twitch login, streaming to Twitch, YouTube or another real site, a real capture card, camera, microphone or Android phone,
+game capture, computer sound, hotkeys.
+
+## Run from source (Ubuntu)
+
+    sudo apt install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+      gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav gstreamer1.0-pipewire gstreamer1.0-pulseaudio
+    cargo run --release
+
+`cargo test` runs the self-checks. Packages for all three systems are built by `.github/workflows/build.yml`
+(not run yet).
+
+## Build on a Mac
+
+Needs `xcode-select --install` and Rust. Installs GStreamer (asks for your password), makes `Onair.app`:
+
+    bash scripts/build-mac.sh
+
+macOS asks for the microphone, camera and screen once. Restart the app after allowing the screen. A new build keeps
+the permissions, unless its signature changes (for example your first Apple certificate).
+
+## Trying it without devices or Twitch
+
+`ONAIR_FAKE=1` replaces every source with test pictures and tones. `ONAIR_RTMP=rtmp://...` streams somewhere else.
+`ONAIR_DATA` moves the settings folder. `cargo run --no-default-features` runs without a window and prints a link.
+
+## Where things are
+
+| File | Does |
+|---|---|
+| `src/engine.rs` | keeps sources running, mixes, feeds stream and preview |
+| `src/sources.rs`, `src/phone.rs` | capture per system, Android phone |
+| `src/stream.rs`, `src/encoder.rs` | sending to a streaming site or a file, choosing quality |
+| `src/sound.rs` | sound filters |
+| `src/overlay.rs` | emotes, avatar, screens |
+| `src/twitch.rs`, `src/server.rs` | Twitch, the app's page and phone remote |
+| `ui/` | what the user sees |
+
+## Recording
+
+**Record** works with or without going live, and keeps going when the internet drops. Files are MKV, in `Onair` in your
+videos folder, at twice the stream's bitrate. A crash loses about the last second. QuickTime and iPhones don't open MKV; to
+make an MP4 without losing quality: `ffmpeg -i in.mkv -c copy out.mp4`. When the quality goes down by itself,
+recording continues in a new file.
+
+## Scenes
+
+Off by default: **More, Build my own scenes**. Then the Scenes page places the main picture, more cameras and windows,
+pictures and text. Only the scene on air and the one coming next use the computer. A new scene shows once everything in it
+has a picture, after 10 seconds at most, so viewers see no black gap.
+
+## Mixer
+
+Off by default: **More, Mix the sound myself**. Then the Sound page has a volume and mute for every sound, up to three extra
+microphones, and two filters: silence what is too quiet, and even out loud and quiet. Recordings can keep every sound on its
+own track, after the whole mix on track 1. What is muted, or silent during a stream screen, is silent there too.
+
+## Known limits
+
+- While you hear the console or phone on this computer *and* its sound is streamed, viewers get that copy. Mute works then,
+  but the game's volume, filters and own track don't.
+- Separate tracks are chosen when a recording starts; something added later is only in the mix.
+- Recording while live encodes twice: light with a graphics chip that encodes, about double the processor work without one.
+  If that is too much, the quality goes down for both, and viewers see a short reconnect. It stays down until you restart the app.
+- No browser sources, plugins, virtual camera or replay buffer like OBS.
+- Scenes: every camera and window is 16:9, others get black bars; there is no cropping. GIFs stand still. Sound does not
+  change with the scene. Making a camera or window wider than a quarter or half of the picture opens it again, so it is gone for a moment.
+- Chat, title and the test stream are Twitch only.
+- On Wayland the system asks which window to record, and global hotkeys only work while the app has focus.
+- Console party chat needs a cable; software can't take it from the controller.
+- "Let me hear myself" is off whenever the computer's sound is streamed and can't leave this app out (always in PC game mode on Linux and macOS): viewers would hear you twice, even when muted.
+- Recording a screen or window on macOS needs 12.3 or newer.
+- Computer sound on macOS needs 14.6 or newer.
+- The app records everything the computer plays, including Discord.
+- Shipping the x264 encoder means the app must be released under a GPL-compatible licence. None is chosen yet.

@@ -1,0 +1,56 @@
+[package]
+name = "onair"
+version = "0.1.0"
+edition = "2024"
+description = "Go live on Twitch without learning streaming software"
+
+[features]
+default = ["window"]
+window = ["dep:tao", "dep:wry", "dep:global-hotkey"]
+
+[dependencies]
+axum = "0.8"
+chrono = "0.4"
+futures-util = "0.3"
+global-hotkey = { version = "0.11", optional = true }
+gstreamer = "0.25"
+gstreamer-app = { version = "0.25", features = ["v1_20"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "query", "form"] }
+resvg = "0.51"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tao = { version = "0.38", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "fs", "sync"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+wry = { version = "0.58", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14", features = ["screencast"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+cpal = "0.18"
+dispatch2 = "0.3.1"
+muda = { version = "0.22.3", default-features = false }
+objc2 = "0.6.5"
+objc2-core-graphics = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-core-video = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-screen-capture-kit = "0.3.2"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"

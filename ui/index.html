@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Onair</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: dark; --bg: #17343a; --card: #1f444c; --key: #2f5a64; --well: #0e2429; --line: #4d757a; --text: #f2f5ee; --dim: #b4cccb;
+  --go: #ffd24a; --on-go: #2a2100; --bad: #ff8f7d; --good: #7fd8a4; }
+/* Only when viewers can see you: a test stream keeps the calm colours */
+body.live { --bg: #a3231f; --card: #7c1512; --key: #94201b; --well: #5f0f0d; --line: #d0736c; --text: #fff3ec; --dim: #ffd9cf; --bad: #ffd24a; }
+/* No blur or running animations: this page must cost an old laptop next to nothing */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 "Bricolage Grotesque", system-ui, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button { background: var(--key); border: 2px solid transparent; border-radius: 22px; padding: 9px 18px; min-height: 44px; cursor: pointer; }
+button:hover { border-color: var(--dim); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+button.go { background: var(--go); border-color: var(--go); color: var(--on-go); font-weight: 700; }
+button.stop { background: #fff3ec; color: #7c1512; font-weight: 700; }
+button[aria-pressed=true], button[aria-current=page] { border-color: var(--go); }
+input, select { background: var(--well); border: 1px solid var(--line); border-radius: 6px; min-height: 44px; padding: 8px 10px; width: 100%; }
+input[type=checkbox] { width: 22px; height: 22px; min-height: 0; accent-color: var(--go); flex: none; margin: 0; }
+input[type=range] { accent-color: var(--go); padding: 0; background: none; border: 0; }
+input[type=color] { padding: 2px; height: 40px; }
+h1 { font-size: 20px; margin: 0; } h2 { font-size: 19px; margin: 0 0 12px; } h3 { font-size: 16px; margin: 18px 0 8px; }
+p { margin: 0 0 12px; } .dim { color: var(--dim); } small { font-size: 14px; }
+header { display: flex; align-items: center; gap: 6px 22px; padding: 10px 28px; flex-wrap: wrap; min-height: 68px; }
+header h1 { font-size: 22px; }
+nav { display: flex; flex-wrap: wrap; gap: 0 20px; }
+nav button { background: none; border: 0; border-radius: 0; padding: 9px 0; color: var(--dim); }
+nav button:hover { color: var(--text); }
+nav button[aria-current=page] { color: var(--text); font-weight: 600; box-shadow: inset 0 -3px var(--go); }
+#status { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; } #status b { font-size: 20px; margin-right: 8px; }
+header .who { background: none; padding: 9px 0; color: var(--dim); }
+main { max-width: 1400px; margin: 0 auto; padding: 0 28px 24px; }
+.card { background: var(--card); border-radius: 6px; padding: 18px; margin-bottom: 16px; }
+.split { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(290px, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; } .row > .wide { flex: 1; min-width: 140px; }
+.field { display: grid; gap: 5px; margin-bottom: 13px; } .check { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+#view { position: relative; aspect-ratio: 16/9; background: #000; border-radius: 6px; overflow: hidden; display: grid; place-items: center; text-align: center; }
+#view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#view p { padding: 24px; max-width: 440px; z-index: 1; }
+.meter { height: 9px; border-radius: 5px; background: var(--well); overflow: hidden; position: relative; }
+.meter i { display: block; height: 100%; width: 0; background: var(--good); }
+.meter i.hot { background: var(--bad); }
+.meter u { position: absolute; top: 0; bottom: 0; width: 3px; background: var(--text); }
+#notes { position: fixed; right: 16px; bottom: 16px; width: min(420px, calc(100vw - 32px)); max-height: 40vh; overflow-y: auto; display: grid; gap: 8px; z-index: 8; }
+#notes:empty { display: none; }
+body:has(.note) main { padding-bottom: 42vh; } /* so nothing stays hidden under them */
+.note { background: #fff6d6; color: #2a2100; padding: 12px 16px; border-radius: 6px; box-shadow: 0 6px 24px #0008; overflow-wrap: anywhere; }
+.note.bad { background: #ffe1da; color: #5f0f0d; font-weight: 600; }
+.pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; }
+.pad { display: grid; gap: 6px; justify-items: center; padding: 10px 6px; position: relative; }
+.pad img { width: 76px; height: 76px; object-fit: contain; } .pad span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.pad em { position: absolute; top: 5px; left: 8px; font: 12px system-ui; color: var(--dim); }
+.pick { position: relative; overflow: hidden; display: inline-block; }
+.thumb { width: 70px; height: 70px; object-fit: contain; background: var(--well); border-radius: 6px; }
+#chat { flex: 1; min-height: 160px; overflow-y: auto; font-size: 15px; overflow-wrap: anywhere; } #chat b { color: var(--go); }
+#found button { display: block; width: 100%; text-align: left; margin-top: 4px; }
+ol { padding-left: 22px; margin: 0 0 12px; } li { margin-bottom: 6px; }
+dialog { background: var(--card); color: var(--text); border: 0; border-radius: 10px; padding: 24px; width: min(480px, calc(100vw - 40px)); }
+dialog::backdrop { background: #000a; }
+.code { font: 700 34px ui-monospace, monospace; letter-spacing: 4px; margin: 8px 0; user-select: all; }
+#toast { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); background: #f2f5ee; color: #17343a; padding: 11px 18px; border-radius: 10px; max-width: 90vw; z-index: 9; }
+#qr svg { background: #fff; border-radius: 10px; display: block; }
+.stream { display: flex; flex-wrap: wrap; gap: 24px; } .stream > .main { flex: 999 1 520px; min-width: 0; display: grid; gap: 18px; align-content: start; }
+.stage { display: flex; flex-wrap: wrap; gap: 18px 30px; } .stage > #view { flex: 999 1 420px; min-width: 0; align-self: flex-start; } .stage > .talk { flex: 1 1 330px; display: flex; flex-direction: column; justify-content: space-between; gap: 18px; }
+#sentence, #named { font-weight: 500; text-wrap: pretty; overflow-wrap: anywhere; } #sentence { font-size: 27px; line-height: 1.5; } #named { color: var(--dim); }
+#sentence button, #named button { display: inline; min-height: 0; padding: 0 2px; border: 0; border-radius: 2px; background: none; color: var(--go); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; text-align: left; }
+.stack { display: grid; gap: 10px; } #go { min-height: 64px; border-radius: 32px; font-size: 23px; } #test { background: none; border-color: var(--line); }
+/* while streaming the picture makes room for what you need then */
+.on .stage > #view { flex: 1 1 380px; } .on .stage > .talk { flex: 1 1 220px; justify-content: flex-start; } .on .main > * { order: 1; } .on .main > .stage { order: 0; } .on .main > .sounds { order: 2; } .on .main > #words { order: 3; } .on #sentence { font-size: 17px; line-height: 1.6; }
+.big { border-radius: 6px; text-align: left; min-height: 52px; font-weight: 600; } .big small { display: block; font-weight: 500; }
+#muteBig { min-height: 92px; font-size: 20px; } #muteBig[aria-pressed=true] { background: var(--go); color: var(--on-go); }
+.sounds { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px 30px; }
+.sound { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 14px; } .sound label { font-weight: 600; } .sound .meter { grid-column: 1 / -1; }
+.strip .sound { margin-bottom: 14px; } .strip .check:last-child, .strip .field:last-child { margin-bottom: 0; }
+.stream h2, #welcome h3 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 10px; }
+.tiles button { border-radius: 6px; min-height: 56px; border: 0; padding: 8px 14px; text-align: left; font-weight: 600; color: #fff; }
+.tiles button[aria-pressed=true] { outline: 3px solid var(--go); outline-offset: 2px; }
+[data-screen=none] { background: #c9746b; } .tiles [data-screen=none] { color: #21112b; } [data-screen=starting] { background: #2742c9; } [data-screen=brb] { background: #5b2a86; } [data-screen=ending] { background: #8a1f6d; } [data-screen=offline] { background: #2b2545; }
+.keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; padding-bottom: 6px; }
+.key { position: relative; min-height: 116px; padding: 10px; border: 0; border-radius: 16px; background: #fff; color: #1b2a52; font-weight: 600; box-shadow: 0 5px 0 #0005; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 6px; }
+.key:active { transform: translateY(4px); box-shadow: 0 1px 0 #0005; } .key img { width: 64px; height: 64px; object-fit: contain; } .key span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.key em { position: absolute; top: 6px; left: 10px; font-style: normal; font-size: 13px; color: #51608a; } .key.add { background: none; color: var(--text); border: 2px dashed var(--line); box-shadow: none; justify-content: center; }
+#chatCard { flex: 1 1 250px; margin: 0; background: var(--well); display: flex; flex-direction: column; max-height: calc(100vh - 96px); min-height: 240px; }
+#welcome .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0 22px; } #welcome h2 { font-size: 28px; font-weight: 500; margin: 0; } #welcome h3 { font-size: 20px; margin: 30px 0 12px; }
+.windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 20px; }
+.window { background: none; border: 0; border-radius: 6px; padding: 0; text-align: left; display: grid; gap: 8px; align-content: start; } .window > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.window .shot { aspect-ratio: 16/9; border-radius: 6px; background: var(--well); display: grid; place-items: center; font-size: 44px; color: var(--dim); overflow: hidden; } .window .shot img { width: 100%; height: 100%; object-fit: cover; }
+.window:hover .shot { outline: 2px solid var(--dim); } .window[aria-pressed=true] .shot { outline: 4px solid var(--go); } .window .shot.gone { font-size: 15px; } .window .dim { display: block; overflow: hidden; text-overflow: ellipsis; }
+.others { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; } .others button { border-radius: 6px; padding: 16px; min-height: 104px; text-align: left; display: grid; gap: 4px; align-content: start; } .others b { font-size: 18px; font-weight: 600; }
+.warn { color: var(--go); }
+/* the scene editor: boxes over the preview */
+#boxes { position: absolute; inset: 0; z-index: 2; }
+#boxes > div { position: absolute; border: 1px dashed #fff9; cursor: move; touch-action: none; }
+#boxes > div[aria-current=true] { border: 2px solid var(--go); z-index: 1; }
+#boxes i { position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; background: var(--go); cursor: nwse-resize; touch-action: none; }
+#sceneTabs { margin-bottom: 14px; } #sceneTabs button { border-radius: 6px; }
+.item { display: flex; gap: 6px; margin-bottom: 6px; } .item button { border-radius: 6px; padding: 8px 12px; } .item .wide { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 10px; }
+textarea { font: inherit; color: inherit; background: var(--well); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100%; resize: vertical; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Onair</h1>
+  <nav id="tabs" aria-label="Pages" hidden>
+    <button data-tab="stream">Stream</button><button data-tab="scenes" id="scenesTab">Scenes</button><button data-tab="sound" id="soundTab">Sound</button><button data-tab="emotes">Emotes</button>
+    <button data-tab="avatar">Avatar</button><button data-tab="screens">Screens</button><button data-tab="more">More</button>
+  </nav>
+  <div id="status" role="status"></div>
+  <button id="rec" aria-pressed="false" hidden>Record</button>
+  <button class="stop" id="end" hidden>End stream</button>
+  <button class="who" id="who">Log in with Twitch</button>
+</header>
+<main>
+  <section id="welcome" hidden>
+    <div class="top"><h2>What should viewers see?</h2><button id="keep">Keep what I have</button></div>
+    <div class="windows" id="windows"></div>
+    <p class="dim" id="noWindows"></p>
+    <h3 id="elseTitle">Or show something else</h3>
+    <div class="others" id="modes"></div>
+  </section>
+
+  <section data-page="stream" hidden><div class="stream">
+    <div class="main">
+      <div class="stage">
+        <div id="view"><p id="empty"></p><canvas id="live" role="img" aria-label="What your viewers see" hidden></canvas><div id="boxes" hidden></div></div>
+        <div class="talk">
+          <div class="stack" id="quick">
+            <button class="big" id="muteBig" aria-pressed="false"></button>
+            <button class="big" id="cameraBig"></button>
+          </div>
+          <div id="words"><div id="sentence"></div><div id="named"></div></div>
+          <div class="stack" id="before"><button class="go" id="go">Go live</button><button id="test">Try it without viewers</button></div>
+        </div>
+      </div>
+      <div class="sounds">
+        <div class="sound"><label for="micVol">You</label><input type="range" id="micVol" min="0" max="150" data-set="mic_volume"><button id="mute" aria-pressed="false">Mute</button><div class="meter"><i id="micLevel"></i></div></div>
+        <div class="sound" id="gameSound"><label for="gameVol" id="gameVolName">Game</label><input type="range" id="gameVol" min="0" max="150" data-set="game_volume"><button id="muteGame" aria-pressed="false">Mute</button><div class="meter"><i id="gameLevel"></i></div></div>
+      </div>
+      <div id="scenesBox"><h2>Scene</h2><div class="row" id="sceneButtons"></div></div>
+      <div><h2 id="screensTitle">Viewers see</h2><div class="tiles" id="screenButtons"></div></div>
+      <div id="keysBox"><h2>Pop an emote</h2><div class="keys" id="keys"></div></div>
+    </div>
+    <section class="card" id="chatCard" aria-label="Chat" hidden><h2>Chat</h2><div id="chat" tabindex="0" aria-label="Chat messages"></div></section>
+  </div></section>
+
+  <section data-page="sound" hidden><div class="split"><div id="strips"></div>
+    <div class="card"><h2>Recordings</h2>
+      <label class="check"><input type="checkbox" data-set="split_tracks"> Record every sound on its own track too</label>
+      <small class="dim">So you can change your voice and the game apart when you edit. The first track stays the whole mix, which most players use. It takes the sounds in use when a recording starts.</small></div>
+  </div></section>
+
+  <section data-page="scenes" hidden>
+    <div class="row" id="sceneTabs"></div>
+    <div class="split">
+      <div id="sceneStage"></div>
+      <div>
+        <div class="card"><h2>In this scene</h2><div id="items"></div>
+          <div class="field"><label for="addItem">Add something</label><select id="addItem"></select></div>
+          <small class="dim">The top of the list lies in front. Your avatar, emotes and stream screens always lie over the scene.</small></div>
+        <div class="card" id="itemCard" hidden></div>
+        <div class="card"><div class="field"><label for="sceneName">Name of this scene</label><input id="sceneName" maxlength="40"></div><button id="dropScene">Delete this scene</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section data-page="emotes" hidden><div class="split">
+    <div class="card">
+      <div class="row" style="margin-bottom: 14px"><h2 style="margin: 0">Emotes</h2>
+        <label class="check" style="margin: 0 0 0 auto"><input type="checkbox" id="cutEmote"> Remove background</label><button class="go" id="addEmote">Add pictures</button></div>
+      <div class="pads" id="pads"></div>
+      <p class="dim" id="noEmotes">Add a picture or GIF. Click it and it pops up on stream. Viewers can do the same by typing its command in chat.</p>
+      <small class="dim">Click to show. Ctrl+Shift+1 to 0 fire the first ten, Ctrl+Shift+M mutes the microphone.</small>
+    </div>
+    <div>
+      <div class="card" id="emoteCard" hidden></div>
+      <div class="card">
+        <h2>All emotes</h2>
+        <label class="check"><input type="checkbox" data-set="emotes.chat"> Viewers can use them in chat</label>
+        <label class="check"><input type="checkbox" data-set="emotes.hear"> I hear their sounds too</label>
+        <div class="pair">
+          <div class="field"><label for="eSize">Size</label><input id="eSize" type="range" min="64" max="1024" data-set="emotes.size"></div>
+          <div class="field"><label for="eDur">Seconds on screen</label><input id="eDur" type="number" min="1" max="15" step="0.5" data-set="emotes.duration"></div>
+          <div class="field"><label for="eAll">Wait between any two (seconds)</label><input id="eAll" type="number" min="0" max="600" data-set="emotes.cooldown_all"></div>
+          <div class="field"><label for="eEach">Wait for the same one (seconds)</label><input id="eEach" type="number" min="0" max="600" data-set="emotes.cooldown_each"></div>
+        </div>
+        <div class="field"><label for="ePos">Place</label><select id="ePos" data-set="emotes.position" class="places"></select></div>
+        <div class="field"><label for="eList">Post the list of commands in chat</label><select id="eList" data-set="emotes.list_minutes">
+          <option value="0">Never</option><option value="10">Every 10 minutes</option><option value="30">Every 30 minutes</option><option value="60">Every hour</option></select></div>
+        <button id="postList">Post it now</button>
+      </div>
+    </div>
+  </div></section>
+
+  <section data-page="avatar" hidden><div class="split">
+    <div class="card">
+      <label class="check"><input type="checkbox" data-set="tuber.on"> <b>Show my avatar</b></label>
+      <p class="dim">A drawn character instead of a camera. It moves when you talk.</p>
+      <label class="check"><input type="checkbox" id="cutAvatar"> Remove the background of pictures I add</label>
+      <div class="pads" id="avatarPictures"></div>
+      <h3>When does it count as talking?</h3>
+      <div class="meter" style="height: 16px"><i id="talkLevel"></i><u id="talkMark"></u></div>
+      <input type="range" min="1" max="100" data-set="tuber.threshold" aria-label="Talking level">
+      <small class="dim">Put the mark just above your quiet level.</small>
+    </div>
+    <div class="card">
+      <div class="field"><label for="tMotion">Movement</label><select id="tMotion" data-set="tuber.motion"></select></div>
+      <div class="field"><label for="tInt">How much</label><input id="tInt" type="range" min="10" max="200" data-set="tuber.intensity"></div>
+      <div class="field"><label for="tSpeed">Speed</label><input id="tSpeed" type="range" min="0.5" max="2" step="0.1" data-set="tuber.speed"></div>
+      <div class="pair"><div class="field"><label for="tSize">Size</label><input id="tSize" type="range" min="10" max="100" data-set="tuber.size"></div>
+      <div class="field"><label for="tPlace">Place</label><select id="tPlace" data-set="tuber.corner"><option value="bottom-left">Left</option><option value="bottom">Middle</option><option value="bottom-right">Right</option></select></div></div>
+      <label class="check"><input type="checkbox" data-set="tuber.sparkles"> Sparkles while talking</label>
+      <label class="check"><input type="checkbox" data-set="tuber.hop"> Hop when an emote appears</label>
+      <div class="pair"><div class="field"><label for="tRing">Ring behind it</label><select id="tRing" data-set="tuber.ring"><option value="none">None</option><option value="thin">Thin</option><option value="neon">Neon</option><option value="double">Double</option><option value="disc">Disc</option></select></div>
+      <div class="field"><label for="tColor">Ring colour</label><input id="tColor" type="color" data-set="tuber.ring_color"></div>
+      <div class="field"><label for="tRs">Ring size</label><input id="tRs" type="range" min="10" max="150" data-set="tuber.ring_size"></div>
+      <div class="field"><label for="tRy">Ring height</label><input id="tRy" type="range" min="0" max="100" data-set="tuber.ring_y"></div></div>
+    </div>
+  </div></section>
+
+  <section data-page="screens" hidden><div class="split">
+    <div>
+      <div class="card"><h2>Looks</h2>
+        <div class="pair"><div class="field"><label for="c1">Background</label><input id="c1" type="color" data-set="screens.ground"></div><div class="field"><label for="c2">Dark</label><input id="c2" type="color" data-set="screens.night"></div>
+        <div class="field"><label for="c3">Accent</label><input id="c3" type="color" data-set="screens.accent"></div><div class="field"><label for="c4">Glow</label><input id="c4" type="color" data-set="screens.glow"></div>
+        <div class="field"><label for="sT">Seconds to switch</label><input id="sT" type="number" min="0.5" max="6" step="0.5" data-set="screens.transition"></div>
+        <div class="field"><label for="sE">Ending soon timer (minutes, 0 = off)</label><input id="sE" type="number" min="0" max="120" data-set="screens.ending_minutes"></div></div>
+        <h3>Character that pulls the next screen down</h3><div class="pads" id="character"></div>
+      </div>
+    </div>
+    <div>
+      <div class="card"><h2>Bar over the game</h2>
+        <label class="check"><input type="checkbox" data-set="screens.bar"> <b>Show the bar</b></label>
+        <label class="check"><input type="checkbox" data-set="screens.bar_follow"> Newest follower</label>
+        <label class="check"><input type="checkbox" data-set="screens.bar_sub"> Latest sub</label>
+        <label class="check"><input type="checkbox" data-set="screens.bar_cheer"> Latest cheer</label>
+        <small class="dim">It appears after the first one while the app is open.</small>
+      </div>
+      <div class="card"><h2>When you stream</h2><p class="dim">Shown on Ending soon and Offline.</p><div id="plan"></div><button id="addPlan">Add a day</button></div>
+    </div>
+  </div></section>
+
+  <section data-page="more" hidden><div class="split">
+    <div>
+    <div class="card"><h2>Where you stream</h2>
+      <div class="field"><label for="site">Site</label><select id="site"><option value="twitch">Twitch</option><option value="youtube">YouTube</option><option value="other">Another site (Kick, Facebook…)</option></select></div>
+      <div class="field" id="serverBox"><label for="server">Server address</label><input id="server" data-set="server" placeholder="rtmps://…" autocomplete="off" spellcheck="false"></div>
+      <div class="field" id="keyBox"><label for="streamKey">Stream key</label><input id="streamKey" type="password" autocomplete="off"></div>
+      <small class="dim" id="siteHelp"></small></div>
+    <div class="card"><h2>Advanced</h2>
+      <label class="check"><input type="checkbox" data-set="advanced"> Build my own scenes</label>
+      <small class="dim">Place any cameras, windows, pictures and text yourself, and switch between scenes. Switching this off brings back the simple layout and keeps your scenes.</small>
+      <label class="check" style="margin-top: 14px"><input type="checkbox" data-set="mixing"> Mix the sound myself</label>
+      <small class="dim">Extra microphones, a mute and filters for every sound, and separate tracks in recordings. Switching this off also switches those off.</small></div>
+    <div class="card"><h2>Recordings</h2><p style="margin: 0">Saved in <span id="recordDir" style="user-select: all; overflow-wrap: anywhere"></span></p></div>
+    <div class="card"><h2>Phone as remote</h2>
+      <label class="check"><input type="checkbox" data-set="remote_on"> Turn on</label>
+      <p class="dim">Fire emotes, switch screens and mute from your phone, on the same Wi-Fi. Only use it on a network you trust.</p>
+      <p id="remoteProblem"></p><div id="qr"></div><p id="remoteUrl" style="user-select: all; overflow-wrap: anywhere"></p><button id="newRemote" hidden>Disconnect all phones</button>
+    </div>
+    </div>
+    <div>
+      <div class="card"><h2>Microphone</h2>
+        <label class="check"><input type="checkbox" data-set="clean_mic"> Remove background noise</label>
+        <label class="check"><input type="checkbox" data-set="hear_mic"> Let me hear myself</label>
+        <small class="dim">You hear yourself slightly late. If your headset has its own switch for this, use that.</small></div>
+      <div class="card"><h2>For chat bots and stream decks</h2><p class="dim">Opening this link fires a random emote. Put a command in place of <b>random</b> for one emote.</p><input id="spawn" readonly aria-label="Link"></div>
+      <div class="card"><h2>Quality</h2><p id="quality"></p><p class="dim" id="built"></p><small class="dim">Chosen for this computer. It goes down by itself when the computer or the internet can't keep up.</small></div>
+    </div>
+  </div></section>
+</main>
+
+<dialog id="login"><h2>Log in with Twitch</h2><p>Open Twitch and check that it shows this code:</p><div class="code" id="code"></div>
+  <div class="row"><button class="go" id="openTwitch">Open Twitch</button><button id="cancelLogin">Cancel</button></div></dialog>
+<dialog id="quit"><h2 id="quitTitle"></h2><p>Closing the app ends it. A recording is kept.</p><div class="row"><button class="stop" id="quitYes">Stop and close</button><button id="quitNo">Keep going</button></div></dialog>
+<dialog id="setupBox"><h2 id="setupTitle"></h2>
+  <div data-mode="phone">
+    <ol><li>On the phone, open <b>Settings, About phone</b> and tap <b>Build number</b> 7 times.</li>
+    <li>Open <b>Developer options</b> and turn on <b>USB debugging</b>.</li><li>Plug the phone in with a USB cable and tap <b>Allow</b>.</li></ol>
+    <p class="dim">Sound needs Android 11 or newer. Some apps don't share their sound or picture.</p>
+    <label class="check"><input type="checkbox" data-set="quiet_phone"> Hide notifications while connected</label>
+  </div>
+  <div data-mode="console">
+    <div class="field"><label for="card">Capture card</label><select id="card" data-set="card"></select></div>
+    <div class="field"><label for="talk">Who do you talk to?</label><select id="talk" data-set="talk_to">
+      <option value="viewers">Only my viewers</option><option value="discord">Friends on Discord</option><option value="party">Friends in the console's own chat</option></select></div>
+    <p id="talkHelp" class="dim"></p>
+  </div>
+  <div data-mode="me"><div class="field"><label for="cam1">Camera</label><select id="cam1" data-set="camera"></select></div></div>
+  <div class="row"><button class="go" data-close>Done</button><button id="other">Show something else</button></div></dialog>
+<dialog id="cameraDialog"><h2>Your camera</h2>
+  <label class="check"><input type="checkbox" data-set="camera_on"> Show my camera in a corner</label>
+  <div id="cameraBox"><div class="field"><label for="cam2">Camera</label><select id="cam2" data-set="camera"></select></div>
+    <div class="pair"><div class="field"><label for="corner">Corner</label><select id="corner" data-set="camera_corner">
+      <option value="bottom-left">Bottom left</option><option value="bottom-right">Bottom right</option><option value="top-left">Top left</option><option value="top-right">Top right</option></select></div>
+    <div class="field"><label for="camSize">Size</label><input type="range" id="camSize" min="10" max="50" data-set="camera_size"></div></div></div>
+  <p class="dim">Don't want to be seen? Use a drawn character instead.</p>
+  <div class="row"><button class="go" data-close>Done</button><button id="toAvatar">Set up an avatar</button></div></dialog>
+<dialog id="soundDialog"><h2>What viewers hear</h2>
+  <div class="field"><label for="mic">Microphone</label><select id="mic" data-set="mic"></select></div>
+  <p class="dim">Other apps, like Discord, can use it at the same time.</p>
+  <p class="dim" data-mode="game">Viewers also hear everything this computer plays.</p>
+  <div data-mode="phone console me">
+    <label class="check"><input type="checkbox" data-set="computer_on"> Also stream this computer's sound (Discord, music)</label>
+    <div class="field" id="computerBox"><input type="range" min="0" max="150" data-set="computer_volume" aria-label="Computer sound volume"><div class="meter"><i id="pcLevel"></i></div></div>
+  </div>
+  <label class="check" data-mode="console phone"><input type="checkbox" data-set="hear_game"> Let me hear it on this computer</label>
+  <button class="go" data-close>Done</button></dialog>
+<dialog id="channelDialog"><h2>Your stream</h2>
+  <div class="field"><label for="title">Title</label><input id="title" maxlength="140"></div>
+  <div class="field"><label for="category">Game or category</label><input id="category" autocomplete="off"><div id="found"></div></div>
+  <div class="row"><button class="go" id="saveChannel">Save</button><button data-close>Cancel</button></div></dialog>
+<div id="notes" role="status"></div>
+<div id="toast" role="alert" hidden></div>
+
+<script>
+"use strict";
+const KEY = new URLSearchParams(location.search).get("key") || "";
+const $ = (id) => document.getElementById(id);
+const all = (q, root = document) => [...root.querySelectorAll(q)];
+/** Makes an element; text always goes in as text, never as HTML. */
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k.startsWith("on") || k in e ? (e[k] = v) : e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+}
+new FontFace("Bricolage Grotesque", `url(/font?key=${KEY})`, { weight: "400 700" }).load().then((f) => document.fonts.add(f)).catch(() => {});
+const held = new Map();
+let toastTimer;
+function toast(text) {
+  $("toast").textContent = text; $("toast").hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => ($("toast").hidden = true), 6000);
+}
+async function call(path, method = "POST", body) {
+  const raw = body instanceof Blob;
+  const r = await fetch(path, { method, headers: { "x-key": KEY, ...(body && !raw ? { "content-type": "application/json" } : {}) },
+    body: raw ? body : body && JSON.stringify(body) });
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(v.error || (r.status === 413 ? "That file is too big (20 MB at most)." : "Something went wrong. Try again."));
+  return v;
+}
+/** For buttons: shows what went wrong. */
+const act = (f) => async (ev) => { try { await f(ev); await refresh(); } catch (e) { toast(e.message); } };
+const media = (file) => `/media/${encodeURIComponent(file)}?key=${KEY}`;
+
+const MODES = { game: ["PC game", "A game or window on this computer"], phone: ["Android phone", "Your phone's screen, with a USB cable"],
+  console: ["Console", "PlayStation, Xbox or Switch, with a capture card"], me: ["Just me", "Your camera, full screen"] };
+const SCREENS = { none: "Live picture", starting: "Starting soon", brb: "Be right back", ending: "Ending soon", offline: "Offline" };
+const PLACES = { center: "Middle", random: "Random", top: "Top", bottom: "Bottom", left: "Left", right: "Right", "top-left": "Top left", "top-right": "Top right", "bottom-left": "Bottom left", "bottom-right": "Bottom right" };
+const TALK = {
+  viewers: "Plug your microphone into this computer. Nothing else is needed.",
+  discord: "Plug your microphone into this computer and use Discord here. Click what viewers hear and turn on “Also stream this computer's sound”, so viewers hear your friends.",
+  party: "The console needs your voice too, and that takes a cable. Easiest: plug your headset into the controller through a chat link cable (a splitter made for capture), and its other end into the capture card or this computer's line input. Viewers hear your friends that way; also put a microphone on this computer for your own voice." };
+const nice = (s) => s[0].toUpperCase() + s.slice(1).replaceAll("-", " ");
+
+let channelOf = null, categoryId = "", channel = { title: "", category: "", category_id: "" }, heardAt = 0, gameBefore = 100;
+let S, choices = { screens: [], cameras: [], mics: [], animations: [], motions: [] }, tab = "stream", picked = null, choosing = false, drawn = "";
+
+const choose = (patch) => act(async () => { await call("/settings", "POST", patch.mode === "game" ? patch : await firstChoice(patch.mode)); choosing = false; if (patch.mode !== "game") { await refresh(); setup(); } });
+/** The page where you pick what viewers see. */
+let shots = 0;
+const seenShots = new Map(); // window id to its picture, or null when there is none
+const gone = (shot) => { shot.classList.add("gone"); shot.replaceChildren("Hidden or minimised"); };
+function picker() {
+  const s = S.settings, key = JSON.stringify([choices.screens, s.mode, s.screen, choices.cameras]);
+  $("keep").hidden = !s.mode;
+  if ($("windows").dataset.key === key) return;
+  $("windows").dataset.key = key;
+  const whole = choices.screens.filter((c) => c.id.startsWith("monitor:")), open = choices.screens.filter((c) => !c.id.startsWith("monitor:"));
+  const images = [];
+  $("windows").replaceChildren(...open.map((c) => {
+    const [, app, title] = /^(.+?): (.+)$/.exec(c.name) || [0, c.name, ""];
+    const shot = h("div", { className: "shot" }, app[0].toUpperCase());
+    if (seenShots.get(c.id) === null) gone(shot);
+    if (seenShots.get(c.id)) shot.replaceChildren(seenShots.get(c.id)); else if (c.id.startsWith("window:") && !seenShots.has(c.id)) images.push([shot, c.id]);
+    // asking the system again is the only way to pick another window there
+    const again = c.id === "portal" && s.mode === "game" && s.screen === "portal";
+    return h("button", { className: "window", "aria-pressed": s.mode === "game" && s.screen === c.id, title: c.name,
+      onclick: again ? act(async () => { await call("/again"); choosing = false; }) : choose({ mode: "game", screen: c.id }) },
+      shot, h("div", {}, h("b", {}, app), title ? h("span", { className: "dim" }, title) : ""));
+  }));
+  $("noWindows").textContent = choices.os === "macos" && !open.length ? "No windows here? Choose your whole screen once: macOS then asks to allow recording. Restart the app after that." : "";
+  $("elseTitle").hidden = !open.length;
+  $("modes").replaceChildren(...Object.entries(MODES).filter(([id]) => id !== "game").map(([id, [name, text]]) =>
+      h("button", { onclick: choose({ mode: id }), "aria-pressed": s.mode === id }, h("b", {}, name), h("span", { className: "dim" }, text))),
+    ...whole.map((c) => h("button", { onclick: choose({ mode: "game", screen: c.id }), "aria-pressed": s.mode === "game" && s.screen === c.id },
+      h("b", {}, whole.length > 1 ? c.name : "My whole screen"), h("span", { className: "warn" }, "Viewers also see messages and passwords."))));
+  // one at a time: each picture starts a short recording
+  const round = ++shots;
+  (async () => { for (const [shot, id] of images) {
+    if (round !== shots || $("welcome").hidden) return;
+    const img = h("img", { alt: "", src: `/thumb?key=${KEY}&id=${encodeURIComponent(id)}&n=${Date.now()}` });
+    await img.decode().then(() => { seenShots.set(id, img); shot.replaceChildren(img); }, () => { seenShots.set(id, null); gone(shot); });
+  } })();
+}
+function setup() { if (S.settings.mode === "game") { choosing = true; loadChoices().then(show, () => {}); show(); } else { $("setupTitle").textContent = MODES[S.settings.mode][0]; $("setupBox").showModal(); } }
+const short = (x) => (x.length > 30 ? x.slice(0, 29).trim() + "…" : x);
+/** The whole setup as one sentence; every underlined part opens its own settings. */
+function sentence() {
+  const s = S.settings, game = s.mode === "game", b = (text, onclick) => h("button", { onclick }, text);
+  const win = s.screen.replace(/^window:/, ""), cam = () => $("cameraDialog").showModal(), snd = () => $("soundDialog").showModal();
+  const thing = { game: !s.screen ? "nothing yet" : s.screen.startsWith("monitor:") ? "your whole screen" : s.screen === "portal" ? "the window you picked" : short(choices.os === "macos" ? win.split(": ")[0] : win),
+    phone: "your phone", console: s.card ? "your console" : "nothing yet", me: s.camera ? "you, full screen" : "nothing yet" }[s.mode];
+  const mic = (/head|buds|airpod/i.test(s.mic) ? "your headset" : "your microphone") + (S.muted ? " (muted)" : "");
+  const avatar = s.tuber.on && s.tuber.idle ? b("your avatar", () => { tab = "avatar"; show(); }) : null;
+  const scene = s.advanced && s.scenes.find((c) => c.id === s.scene)?.name;
+  const camera = s.advanced ? b(short(scene || "your scene"), () => { tab = "scenes"; show(); }) : s.mode === "me" ? null : s.camera_on && s.camera ? b("your camera", cam) : avatar ? null : b("no camera", cam);
+  const also = [game ? "this computer's sound" : { phone: "your phone", console: "your console" }[s.mode], !game && s.computer_on ? "this computer's sound" : ""].filter(Boolean);
+  const key = JSON.stringify([thing, mic, !!avatar, camera?.textContent, also, s.mode, s.advanced]);
+  if ($("sentence").dataset.key !== key) {
+    $("sentence").dataset.key = key;
+    $("sentence").replaceChildren("Viewers see ", b(thing, setup), s.advanced ? " in the scene " : camera || avatar ? " with " : "", camera || "", camera && avatar ? s.advanced ? " with " : " and " : "", avatar || "",
+      ", and hear ", b(mic, snd), ...also.flatMap((a, i) => [i === also.length - 1 ? " and " : ", ", b(a, snd)]), ".");
+  }
+  const nk = s.site === "twitch" && S.twitch.name && channelOf === S.twitch.name ? JSON.stringify(channel) : "";
+  if ($("named").dataset.key !== nk) {
+    $("named").dataset.key = nk;
+    const edit = () => { $("title").value = channel.title; $("category").value = channel.category; categoryId = channel.category_id; $("found").replaceChildren(); $("channelDialog").showModal(); };
+    $("named").replaceChildren(...(nk ? ["Your stream is called ", b(channel.title || "nothing yet", edit), " in ", b(channel.category || "no category", edit), "."] : []));
+  }
+}
+// switching it on with no camera chosen takes the obvious one
+$("cameraDialog").querySelector("[data-set=camera_on]").addEventListener("change", act(async (ev) => {
+  await loadChoices();
+  const first = choices.cameras.find((c) => !c.card)?.name;
+  if (ev.target.checked && !S.settings.camera && first) await call("/settings", "POST", { camera: first });
+}));
+for (const b of all("[data-close]")) b.onclick = () => b.closest("dialog").close();
+$("other").onclick = () => { $("setupBox").close(); choosing = true; loadChoices().then(show, () => {}); show(); };
+$("toAvatar").onclick = () => { $("cameraDialog").close(); tab = "avatar"; show(); };
+$("keep").onclick = () => { choosing = false; show(); };
+/** Picks devices for the user where there is an obvious one. */
+async function firstChoice(mode) {
+  await loadChoices();
+  const s = S.settings, patch = { mode };
+  const cam = choices.cameras.find((c) => !c.card)?.name || "", card = choices.cameras.find((c) => c.card)?.name || "";
+  if (!s.camera) patch.camera = cam;
+  if (mode === "console" && !s.card) patch.card = card;
+  return patch;
+}
+for (const [id, name] of Object.entries(SCREENS)) $("screenButtons").append(h("button", { "data-screen": id, onclick: act(() => call("/screen/" + id)) }, name));
+for (const e of all(".places")) fill(e, Object.entries(PLACES));
+for (const b of all("[data-tab]")) b.onclick = () => { tab = b.dataset.tab; choosing = false; show(); };
+
+function fill(select, options) {
+  const key = JSON.stringify(options);
+  if (select.dataset.key === key) return;
+  select.dataset.key = key;
+  select.replaceChildren(...options.map(([v, t]) => h("option", { value: v }, t)));
+}
+async function loadChoices() {
+  choices = await call("/choices", "GET");
+  fillChoices();
+}
+function fillChoices() {
+  if (!S) return;
+  const s = S.settings;
+  // a device that is unplugged stays in the list, so the choice isn't lost
+  const withOld = (list, v, none) => [["", none], ...list.map((n) => [n, n]), ...(v && !list.includes(v) ? [[v, v + " (not connected)"]] : [])];
+  const cams = choices.cameras.map((c) => c.name);
+  fill($("mic"), withOld(choices.mics, s.mic, "Automatic"));
+  fill($("cam1"), withOld(cams, s.camera, "Choose a camera")); fill($("cam2"), withOld(cams, s.camera, "Choose a camera"));
+  fill($("card"), withOld(cams, s.card, cams.length ? "Choose your capture card" : "No capture card found"));
+  fill($("tMotion"), choices.motions.map((m) => [m, nice(m)]));
+}
+
+// ---- the mixer page: one card for each sound
+const LINES = ["line1", "line2", "line3"];
+const strip = (key, name, volume, { mode, filters = true, line, more = [] } = {}) => {
+  const tick = (path, text) => h("label", { className: "check" }, h("input", { type: "checkbox", "data-set": path }), text), id = key + (mode || "").length;
+  return h("div", { className: "card", ...(mode ? { "data-mode": mode } : {}), ...(line ? { "data-line": key } : {}) },
+    ...(line ? [h("div", { className: "field" }, h("label", { htmlFor: "pick" + key }, name), h("select", { id: "pick" + key, "data-set": `mixer.${key}.name` }))] : []),
+    h("div", { className: "strip" }, h("div", { className: "sound" },
+      h("label", { htmlFor: "vol" + id }, line ? "Volume" : name), h("input", { type: "range", id: "vol" + id, min: 0, max: 150, "data-set": volume }),
+      h("button", { "data-mute": key, "aria-label": "Mute " + name }, "Mute"),
+      ...(filters ? [h("div", { className: "meter" }, h("i", { "data-level": key }), h("u", { "data-gate": key }))] : [])),
+    ...more.map(([p, t]) => tick(p, t)),
+    ...(line ? [tick(`mixer.${key}.clean`, "Remove background noise")] : []),
+    ...(filters ? [tick(`mixer.${key}.even`, "Even out loud and quiet"),
+      h("div", { className: "field" }, h("label", { htmlFor: "gate" + id }, "Silence everything below the white line"), h("input", { type: "range", id: "gate" + id, min: 0, max: 80, "data-set": `mixer.${key}.gate` }))] : [])));
+};
+$("strips").append(
+  strip("mic", "You", "mic_volume", { more: [["clean_mic", "Remove background noise"]] }),
+  strip("sound", "Console", "game_volume", { mode: "console" }), strip("sound", "Phone", "game_volume", { mode: "phone" }),
+  strip("computer", "Computer", "game_volume", { mode: "game" }),
+  strip("computer", "Computer", "computer_volume", { mode: "phone console me", more: [["computer_on", "Stream this computer's sound (Discord, music)"]] }),
+  strip("effects", "Emotes", "mixer.effects.volume", { filters: false }),
+  ...LINES.map((k) => strip(k, "Another microphone", `mixer.${k}.volume`, { line: true })));
+for (const b of all("[data-mute]")) b.onclick = act(() => b.dataset.mute === "mic" ? call("/mute/" + !S.muted) : setMute(b.dataset.mute));
+const setMute = (key) => call("/settings", "POST", { mixer: { [key]: { mute: !S.settings.mixer[key].mute } } });
+function mixer() {
+  const s = S.settings, m = s.mixer, names = LINES.map((k) => m[k].name);
+  const spare = LINES.find((k) => !m[k].name); // one empty line to choose the next microphone in
+  for (const c of all("[data-line]")) { const k = c.dataset.line; c.hidden = !m[k].name && k !== spare; c.querySelector(".strip").hidden = !m[k].name; }
+  for (const k of LINES) {
+    // the same microphone twice would sound hollow
+    const list = choices.mics.filter((n) => n === m[k].name || (n !== s.mic && !names.includes(n)));
+    const p = $("pick" + k), was = p.value; // a choice being made right now is not saved yet
+    fill(p, [["", m[k].name ? "None" : "Choose…"], ...list.map((n) => [n, n]), ...(m[k].name && !list.includes(m[k].name) ? [[m[k].name, m[k].name + " (not connected)"]] : [])]);
+    p.value = p === document.activeElement ? was : m[k].name;
+  }
+  for (const b of all("[data-mute]")) { const on = b.dataset.mute === "mic" ? S.muted : m[b.dataset.mute].mute; b.setAttribute("aria-pressed", on); b.textContent = on ? "Unmute" : "Mute"; }
+  for (const e of all("[data-level]")) { const v = S.levels[e.dataset.level]; e.style.width = v + "%"; e.classList.toggle("hot", v > 95); }
+  for (const e of all("[data-gate]")) { const v = m[e.dataset.gate].gate; e.hidden = !v; e.style.left = v + "%"; }
+}
+
+// Every [data-set] control shows one setting and saves it when changed
+const get = (path) => path.split(".").reduce((o, k) => o?.[k], S.settings);
+const patchOf = (path, v) => path.split(".").reduceRight((o, k) => ({ [k]: o }), v);
+function valueOf(e, old) { return e.type === "checkbox" ? e.checked : typeof old === "number" ? Number(e.value) : e.value; }
+function put(e, v) { if (e.type === "checkbox") e.checked = v; else if (e.value !== String(v)) e.value = v; }
+for (const e of all("[data-set]")) e.addEventListener(e.type === "range" ? "input" : "change", slow(act(() => call("/settings", "POST", patchOf(e.dataset.set, valueOf(e, get(e.dataset.set)))))));
+/** Dragging a slider saves at most a few times a second, and always the last position. */
+function slow(f) { let t; return (ev) => { clearTimeout(t); t = setTimeout(() => f(ev), ev.type === "input" ? 120 : 0); }; }
+
+async function refresh() {
+  S = await call("/state", "GET");
+  show();
+}
+function meter(id, v) { const e = $(id); e.style.width = v + "%"; e.classList.toggle("hot", v > 95); }
+/** Fetches the preview one whole picture at a time; a request that hangs is dropped and tried again. */
+let looking = false, seen = 0, lookers = 0;
+async function look() {
+  seen = 0; // the newest picture at once, also when nothing moves
+  const me = ++lookers, view = $("live"), pen = view.getContext("2d");
+  while (looking && me === lookers) {
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 3000);
+    try {
+      const r = await fetch("/preview?n=" + seen, { headers: { "x-key": KEY }, signal: stop.signal });
+      if (!r.ok) throw r;
+      if (r.status === 200) {
+        const pic = await createImageBitmap(await r.blob());
+        seen = r.headers.get("x-n");
+        if (looking && me === lookers) {
+          if (view.width !== pic.width || view.height !== pic.height) { view.width = pic.width; view.height = pic.height; }
+          pen.drawImage(pic, 0, 0); view.hidden = false;
+        }
+        pic.close();
+      }
+    } catch { await new Promise((go) => setTimeout(go, 500)); }
+    clearTimeout(timer);
+  }
+}
+function show() {
+  if (!S) return;
+  const s = S.settings, welcome = !s.mode || choosing, live = S.stream.phase;
+  $("welcome").hidden = !welcome; $("tabs").hidden = !s.mode;
+  for (const p of all("[data-page]")) p.hidden = welcome || p.dataset.page !== tab;
+  for (const b of all("[data-tab]")) b.dataset.tab === tab && !welcome ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  if (welcome) picker(); else if (seenShots.size || $("windows").dataset.key) { seenShots.clear(); delete $("windows").dataset.key; } // fresh pictures next time
+  $("who").textContent = S.twitch.name ? `${S.twitch.name}: log out` : "Log in with Twitch";
+  $("scenesTab").hidden = $("scenesBox").hidden = !s.advanced; $("soundTab").hidden = !s.mixing; if ((tab === "scenes" && !s.advanced) || (tab === "sound" && !s.mixing)) tab = "stream";
+  for (const e of all("[data-mode]")) e.hidden = !e.dataset.mode.split(" ").includes(s.mode);
+  for (const e of all("[data-set]")) if (e !== document.activeElement || e.type === "checkbox") put(e, get(e.dataset.set));
+
+  // Preview only while it can be seen
+  const want = !welcome && (tab === "stream" || tab === "scenes") && !document.hidden;
+  const home = tab === "scenes" ? $("sceneStage") : document.querySelector(".stage");
+  if ($("view").parentElement !== home) home.prepend($("view"));
+  if (want && !looking) { looking = true; look(); }
+  $("boxes").hidden = tab !== "scenes";
+  if (!want) { looking = false; $("live").hidden = true; }
+
+  const on = live !== "off" && live !== "failed", t = S.stream.seconds, two = (n) => String(n).padStart(2, "0");
+  document.body.classList.toggle("on", on); document.body.classList.toggle("live", on && live !== "connecting" && !S.testing); // reconnecting stays red: viewers can be back any second
+  $("go").disabled = $("test").disabled = !S.ready; $("before").hidden = on; $("end").hidden = !on;   const rec = !["off", "failed"].includes(S.record.phase), clockOf = (n) => `${Math.floor(n / 3600)}:${two(Math.floor(n / 60) % 60)}:${two(n % 60)}`;
+  $("who").hidden = on || rec; $("rec").hidden = !s.mode; $("rec").disabled = !S.ready; $("rec").setAttribute("aria-pressed", rec); $("rec").textContent = rec ? "Stop recording" : "Record";
+  $("test").hidden = s.site !== "twitch";
+  if ($("site") !== document.activeElement) $("site").value = s.site;
+  $("serverBox").hidden = s.site !== "other"; $("keyBox").hidden = s.site === "twitch";
+  $("streamKey").placeholder = S.has_key ? "Saved. Paste a new one to replace it." : "Paste it here";
+  $("siteHelp").textContent = { twitch: "Nothing to set up: just log in.", youtube: "Copy the stream key from YouTube Studio: Create, Go live, Stream.", other: "Your site shows both where you set up a stream. Anyone with the key can stream as you." }[s.site];
+  $("recordDir").textContent = S.record_dir;
+  // what you need while streaming comes first, the setup moves to the bottom
+  if (on !== ($("words").parentElement.className === "main")) on ? document.querySelector(".stream > .main").append($("words")) : $("before").before($("words")); $("quick").hidden = !on; $("keysBox").hidden = !on;
+  $("end").textContent = S.testing ? "Stop test" : "End stream";
+  const clock = clockOf(t) + (rec ? ", recording" : "");
+  const [head, rest] = !on && rec ? ["Recording", clockOf(S.record.seconds) + ", nobody can see you"] : !on ? ["", !S.ready ? "Checking what this computer can do…" : s.mode ? "Nobody can see you" : ""]
+    : live === "live" ? [S.testing ? "Test stream" : "You are live", S.testing ? clock + ", nobody can see it" : clock]
+    : [live === "connecting" ? "Connecting…" : "Reconnecting…", ""];
+  const sk = head + "|" + rest;
+  if ($("status").dataset.key !== sk) { $("status").dataset.key = sk; $("status").replaceChildren(head ? h("b", {}, head) : "", rest); }
+  $("status").title = live === "live" ? `${S.quality}, ${(S.stream.kbps / 1000).toFixed(1)} Mbit/s` : "";
+  $("built").textContent = "This copy was built " + new Date(S.built * 1000).toLocaleString();
+  $("quality").textContent = S.ready ? S.quality.replace("p", "p at ") + " pictures a second" : "Checking…";
+  const unheard = S.advice.find((m) => m.startsWith("You are talking"));
+  $("mute").textContent = S.muted ? "Unmute" : "Mute"; $("mute").setAttribute("aria-pressed", S.muted); $("muteBig").setAttribute("aria-pressed", S.muted);
+  if (unheard) heardAt = Date.now();
+  const mk = (S.muted ? "Unmute yourself" : "Mute yourself") + "|" + (!S.muted ? "Viewers hear you." : Date.now() - heardAt < 4000 ? "You are talking, but nobody hears you." : "Nobody hears you.");
+  if ($("muteBig").dataset.key !== mk) { $("muteBig").dataset.key = mk; const [a, b] = mk.split("|"); $("muteBig").replaceChildren(a, h("small", {}, b)); }
+  $("cameraBig").hidden = s.advanced || s.mode === "me" || !s.camera; $("cameraBig").textContent = s.camera_on ? "Hide my camera" : "Show my camera";
+  const quiet = s.game_volume === 0 || (s.mixing && s.mixer[gameKey()].mute);
+  $("muteGame").textContent = quiet ? "Unmute" : "Mute"; $("muteGame").setAttribute("aria-pressed", quiet); if (s.game_volume) gameBefore = s.game_volume;
+  $("screensTitle").textContent = on ? "Viewers see" : "Start with";
+  for (const b of all("[data-screen]")) b.setAttribute("aria-pressed", b.dataset.screen === S.screen);
+  const missing = { game: s.screen ? "" : "Click “nothing yet” and choose your game.", console: s.card ? "" : "Plug in your capture card, then click “nothing yet”.", me: s.camera ? "" : "Click “nothing yet” and choose your camera.", phone: "" }[s.mode];
+  $("empty").textContent = missing || "";
+  const now = [...S.advice.filter((m) => !(on && m === unheard && tab === "stream")).map((m) => [m, ""]), ...S.health.map((p) => [p.message, p.ok ? "" : "bad"]), 
+    ...(live === "failed" ? [[S.stream.message, "bad"]] : []), ...(S.record.phase === "failed" ? [[S.record.message, "bad"]] : []), ...(S.twitch.problem ? [[S.twitch.problem, "bad"]] : [])];
+  // kept a few seconds, so a notice that comes and goes doesn't flicker
+  for (const [m, c] of now) held.set(m, [c, Date.now()]);
+  for (const [m, [, seen]] of held) if (Date.now() - seen > 4000) held.delete(m);
+  const notes = [...held].map(([m, [c]]) => [m, c]);
+  const nk = JSON.stringify(notes);
+  if ($("notes").dataset.key !== nk) { $("notes").dataset.key = nk; $("notes").replaceChildren(...notes.map(([m, c]) => h("div", { className: "note " + c }, m))); }
+  $("gameVolName").textContent = { game: "Computer", phone: "Phone", console: "Console", me: "" }[s.mode] || "";
+  $("gameSound").hidden = s.mode === "me";
+  $("talkHelp").textContent = TALK[s.talk_to];
+  $("computerBox").hidden = !s.computer_on; $("cameraBox").hidden = !s.camera_on;
+  meter("micLevel", S.muted ? 0 : S.levels.mic); meter("gameLevel", s.mode === "game" ? S.levels.computer : S.levels.sound); meter("pcLevel", S.levels.computer);
+  meter("talkLevel", S.levels.mic); $("talkMark").style.left = s.tuber.threshold + "%";
+
+  $("chatCard").hidden = !S.twitch.name || !on;
+  if (S.twitch.name && channelOf !== S.twitch.name) loadChannel(S.twitch.name);
+  if (!S.twitch.name) channelOf = null;
+  const ck = JSON.stringify(S.twitch.chat);
+  if ($("chat").dataset.key !== ck) {
+    $("chat").dataset.key = ck;
+    const c = $("chat"), end = c.scrollTop + c.clientHeight > c.scrollHeight - 30;
+    c.replaceChildren(...S.twitch.chat.map((l) => h("div", {}, h("b", {}, l.name + ": "), l.text)));
+    if (end) c.scrollTop = c.scrollHeight;
+  }
+  if (S.twitch.code) { $("code").textContent = S.twitch.code.code; if (!$("login").open) $("login").showModal(); } else if ($("login").open) $("login").close();
+  $("spawn").value = S.spawn; $("remoteProblem").textContent = S.remote_problem;
+  // Bigger lists are only rebuilt when something in them changed
+  const key = JSON.stringify([s.emotes.list, s.tuber, s.screens.character, s.screens.schedule, s.remote_on, picked]);
+  if (key !== drawn) { drawn = key; pads(); avatar(); plan(); remote(); }
+  fillChoices(); sentence(); scenes(); if (tab === "sound") mixer();
+}
+
+// ---- scenes
+let chosen = null, dragging = false, sureScene = false;
+const sceneNow = () => S.settings.scenes.find((c) => c.id === S.settings.scene);
+let editing = Promise.resolve();
+/** One change at a time, each on the newest scenes: a save replaces them all, so an old copy would undo the change before it. */
+const inTurn = (f) => (editing = editing.catch(() => {}).then(async () => { await refresh(); return f(structuredClone(S.settings.scenes)); }));
+const editScene = (f) => { const id = S.settings.scene; return inTurn((list) => { const c = list.find((x) => x.id === id); if (!c) return; f(c, list); return call("/settings", "POST", { scenes: list }); }); };
+const editItem = (id, f) => editScene((c) => { const i = c.items.find((x) => x.id === id); if (i) f(i); });
+const isVideo = (i) => ["main", "camera", "screen"].includes(i.source.kind);
+function itemName({ source: o }) {
+  if (o.kind === "main") return "Main picture";
+  if (o.kind === "camera") return o.name;
+  if (o.kind === "screen") return o.pick.startsWith("portal") ? "Picked window" : choices.screens.find((c) => c.id === o.pick)?.name || o.pick.replace(/^window:/, "");
+  return o.kind === "text" ? o.text.trim() || "Text" : "Picture";
+}
+const within = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+/** Keeps the shape, and keeps it inside the picture. */
+function resize(i, w) { const r = i.h / i.w; i.w = within(w, .05, Math.min(1 - i.x, (1 - i.y) / r)); i.h = i.w * r; }
+const setBox = (e, i) => Object.assign(e.style, { left: i.x * 100 + "%", top: i.y * 100 + "%", width: i.w * 100 + "%", height: i.h * 100 + "%" });
+function scenes() {
+  const s = S.settings;
+  if (!s.advanced) return;
+  const pickScene = (c) => h("button", { "aria-pressed": c.id === s.scene, onclick: act(() => { chosen = null; return call("/settings", "POST", { scene: c.id }); }) }, c.name);
+  const names = JSON.stringify([s.scene, s.scenes.map((c) => [c.id, c.name])]);
+  if ($("sceneTabs").dataset.key !== names) {
+    $("sceneTabs").dataset.key = names; sureScene = false;
+    $("sceneButtons").replaceChildren(...s.scenes.map(pickScene));
+    const id = crypto.randomUUID();
+    $("sceneTabs").replaceChildren(...s.scenes.map(pickScene), h("button", { disabled: s.scenes.length >= 20, onclick: act(() => {
+      chosen = null; return inTurn((list) => call("/settings", "POST", { scenes: [...list, { id, name: "Scene " + (list.length + 1), items: [{ source: { kind: "main" } }] }], scene: id })); }) }, "+ New scene"));
+  }
+  const c = sceneNow();
+  if (!c || dragging || tab !== "scenes") return;
+  if (!c.items.some((i) => i.id === chosen)) chosen = null;
+  $("dropScene").disabled = s.scenes.length < 2; $("dropScene").textContent = sureScene ? "Click again to delete" : "Delete this scene";
+  if ($("sceneName") !== document.activeElement) $("sceneName").value = c.name;
+  const wayland = choices.screens.some((x) => x.id === "portal");
+  fill($("addItem"), [["", "Choose…"], ["main", "Main picture"], ["picture", "Picture…"], ["text", "Text"], ...choices.cameras.map((x) => ["camera:" + x.name, "Camera: " + x.name]),
+    ...(wayland ? [["portal", "Window or screen…"]] : choices.screens.map((x) => ["screen:" + x.id, "Window: " + x.name]))]);
+  const key = JSON.stringify([c, chosen, choices.screens]);
+  if ($("items").dataset.key === key) return;
+  // typing in a field must not be cut off by a redraw
+  if ($("itemCard").contains(document.activeElement) && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName) && $("itemCard").dataset.id === chosen) return;
+  $("items").dataset.key = key;
+  const pick = (id) => { chosen = id; show(); };
+  const move = (id, d) => editScene((x) => { const at = x.items.findIndex((i) => i.id === id), [i] = x.items.splice(at, 1); x.items.splice(at + d, 0, i); });
+  $("items").replaceChildren(...c.items.map((i, n) => h("div", { className: "item" },
+    h("button", { className: "wide", "aria-pressed": i.id === chosen, title: itemName(i), onclick: () => pick(i.id) }, itemName(i)),
+    h("button", { "aria-label": (i.hidden ? "Show " : "Hide ") + itemName(i), onclick: act(() => editItem(i.id, (x) => (x.hidden = !x.hidden))) }, i.hidden ? "Show" : "Hide"),
+    h("button", { "aria-label": "Bring forward " + itemName(i), title: "Forward", disabled: n === c.items.length - 1, onclick: act(() => move(i.id, 1)) }, "↑"),
+    h("button", { "aria-label": "Send back " + itemName(i), title: "Back", disabled: n === 0, onclick: act(() => move(i.id, -1)) }, "↓"))).reverse());
+  $("boxes").replaceChildren(...c.items.filter((i) => !i.hidden).map((i) => {
+    const box = h("div", { tabIndex: 0, role: "group", "aria-label": itemName(i) + ". Arrow keys move, plus and minus resize.", "aria-current": i.id === chosen }, i.id === chosen ? h("i") : "");
+    setBox(box, i);
+    box.onpointerdown = (ev) => drag(ev, box, i);
+    box.onkeydown = (ev) => {
+      const step = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowUp: [0, -.01], ArrowDown: [0, .01] }[ev.key], size = { "+": .02, "=": .02, "-": -.02 }[ev.key];
+      if (!step && !size || ev.ctrlKey) return;
+      ev.preventDefault(); chosen = i.id;
+      act(async () => { await editItem(i.id, (x) => { if (size) resize(x, x.w + size); else { x.x = within(x.x + step[0], 0, 1 - x.w); x.y = within(x.y + step[1], 0, 1 - x.h); } }); await refresh(); all("#boxes > div")[c.items.filter((x) => !x.hidden).indexOf(i)]?.focus(); })();
+    };
+    return box;
+  }));
+  itemCard(c.items.find((i) => i.id === chosen));
+}
+/** Moves or resizes with the mouse or a finger; saved on letting go. */
+function drag(ev, box, item) {
+  if (ev.button) return;
+  ev.preventDefault(); document.activeElement?.blur(); // saves what was typed
+  const grow = ev.target.tagName === "I", area = $("boxes").getBoundingClientRect(), i = { ...item }, from = { x: ev.clientX, y: ev.clientY };
+  let moved = false;
+  dragging = true; box.setPointerCapture(ev.pointerId);
+  box.onpointermove = (e) => {
+    const dx = (e.clientX - from.x) / area.width, dy = (e.clientY - from.y) / area.height;
+    if (!moved && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 4) return;
+    moved = true;
+    if (grow) { Object.assign(i, { w: item.w, h: item.h }); resize(i, item.w + Math.max(dx, dy * item.w / item.h)); }
+    else { i.x = within(item.x + dx, 0, 1 - i.w); i.y = within(item.y + dy, 0, 1 - i.h); }
+    setBox(box, i);
+  };
+  const end = (save) => {
+    box.onpointermove = box.onpointerup = box.onpointercancel = null; dragging = false; chosen = item.id; delete $("items").dataset.key;
+    if (save && moved) act(() => editItem(item.id, (x) => Object.assign(x, { x: i.x, y: i.y, w: i.w, h: i.h })))(); else show();
+  };
+  box.onpointerup = () => end(true); box.onpointercancel = () => end(false);
+}
+function itemCard(i) {
+  const card = $("itemCard");
+  card.hidden = !i; card.dataset.id = i?.id || "";
+  if (!i) return card.replaceChildren();
+  let n = 0;
+  const field = (label, input) => { input.id = "i" + n++; return h("div", { className: "field" }, h("label", { htmlFor: input.id }, label), input); };
+  const number = (label, k) => field(label + " (%)", h("input", { type: "number", min: k === "w" ? 5 : 0, max: 100, step: 1, value: Math.round(i[k] * 100),
+    onchange: act((ev) => { const v = Number(ev.target.value) / 100; return editItem(i.id, (x) => { if (k === "w") resize(x, v); else x[k] = within(v, 0, 1 - (k === "x" ? x.w : x.h)); }); }) }));
+  const place = (label, x, y, w) => h("button", { onclick: act(() => editItem(i.id, (o) => { const r = o.h / o.w; w = Math.min(w ?? o.w, 1 / r); Object.assign(o, { w, h: w * r, x: x * (1 - w), y: y * (1 - w * r) }); })) }, label);
+  card.replaceChildren(h("h2", {}, itemName(i)),
+    i.source.kind === "text" ? field("Text", h("textarea", { rows: 2, maxLength: 300, value: i.source.text, onchange: act((ev) => editItem(i.id, (x) => (x.source.text = ev.target.value))) })) : "",
+    i.source.kind === "text" ? field("Colour", h("input", { type: "color", value: i.source.color, onchange: act((ev) => editItem(i.id, (x) => (x.source.color = ev.target.value))) })) : "",
+    h("div", { className: "three" }, number("Left", "x"), number("Top", "y"), number("Width", "w")),
+    h("div", { className: "row", style: "margin-bottom: 13px" }, place("Fill", 0, 0, 1), place("Middle", .5, .5)),
+    h("div", { className: "row" }, i.source.kind === "main" ? h("button", { onclick: setup }, "Change what it shows") : "",
+      h("button", { onclick: act(() => editScene((c) => (c.items = c.items.filter((x) => x.id !== i.id)))) }, "Remove")));
+}
+$("addItem").onchange = act(async (ev) => {
+  const v = ev.target.value, at = v.indexOf(":"), id = crypto.randomUUID();
+  ev.target.value = ""; ev.target.blur();
+  if (!v) return;
+  if (sceneNow().items.length >= 20) throw new Error("A scene holds at most 20 things.");
+  if (v === "picture") {
+    const to = S.settings.scene;
+    return files(PICS, false, act(async ([f]) => { const pic = await createImageBitmap(f), ratio = pic.width / pic.height; pic.close(); await inTurn(() => call(`/scenes/${to}/picture?ratio=${ratio}`, "POST", f)); }));
+  }
+  const item = v === "main" ? { source: { kind: "main" } } : v === "text" ? { source: { kind: "text", text: "Your text", color: "#ffffff" }, x: .3, y: .05, w: .4, h: .12 }
+    : { source: v === "portal" ? { kind: "screen", pick: "portal:" + id } : v.startsWith("camera:") ? { kind: "camera", name: v.slice(at + 1) } : { kind: "screen", pick: v.slice(at + 1) }, x: .68, y: .68, w: .3, h: .3 };
+  await editScene((c) => c.items.push({ id, ...item })); chosen = id;
+});
+$("addItem").addEventListener("pointerdown", () => loadChoices().catch(() => {}));
+$("sceneName").onchange = act((ev) => editScene((c) => (c.name = ev.target.value)));
+$("dropScene").onclick = act(() => { if (!sureScene) { sureScene = true; return; } sureScene = false; chosen = null; return editScene((c, list) => list.splice(list.indexOf(c), 1)); });
+
+// ---- emotes
+/** Lets the user choose files. */
+function files(accept, multiple, f) { const i = h("input", { type: "file", accept, multiple }); i.onchange = () => f([...i.files]); i.click(); }
+const PICS = ".png,.gif,.webp,.jpg,.jpeg";
+$("addEmote").onclick = () => files(PICS, true, act((list) => upload(list)));
+async function upload(list) {
+  for (const f of list) picked = (await call(`/emotes?name=${encodeURIComponent(f.name)}&cut=${$("cutEmote").checked}`, "POST", f)).file;
+}
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); if (tab === "emotes" && e.dataTransfer.files.length) act(() => upload([...e.dataTransfer.files]))(); });
+function pads() {
+  const list = S.settings.emotes.list;
+  $("noEmotes").hidden = list.length > 0;
+  $("keys").replaceChildren(...list.map((e, i) => h("button", { className: "key", title: e.command ? "!" + e.command : e.name, onclick: act(() => call(`/emotes/${e.file}/fire`)) },
+    i < 10 ? h("em", {}, String((i + 1) % 10)) : "", h("img", { src: media(e.file), alt: "" }), h("span", {}, e.name || "Emote"))),
+    h("button", { className: "key add", onclick: () => { tab = "emotes"; show(); } }, "Add an emote"));
+  $("pads").replaceChildren(...list.map((e, i) => h("button", { className: "pad", "aria-pressed": e.file === picked, title: e.command ? "!" + e.command : e.name,
+    onclick: act(async () => { picked = e.file; await call(`/emotes/${e.file}/fire`); }) },
+    i < 10 ? h("em", {}, String((i + 1) % 10)) : "", h("img", { src: media(e.file), alt: "", loading: "lazy" }), h("span", {}, e.name || "Emote"))));
+  const e = list.find((x) => x.file === picked), card = $("emoteCard");
+  card.hidden = !e;
+  if (!e) return card.replaceChildren();
+  const save = (patch) => call("/emotes/" + e.file, "POST", patch);
+  let n = 0;
+  const field = (label, input) => { input.id = "f" + n++; return h("div", { className: "field" }, h("label", { htmlFor: input.id }, label), input); };
+  const text = (k, p = {}) => h("input", { value: e[k] ?? "", ...p, onchange: act((ev) => save({ [k]: p.type ? (ev.target.value === "" && p.placeholder ? null : Number(ev.target.value)) : ev.target.value })) });
+  const pick = (k, opts) => { const s = h("select", { onchange: act((ev) => save({ [k]: ev.target.value || null })) }); fill(s, opts); s.value = e[k] ?? ""; return s; };
+  const check = (k, label) => h("label", { className: "check" }, h("input", { type: "checkbox", checked: e[k], onchange: act((ev) => save({ [k]: ev.target.checked })) }), label);
+  const at = list.indexOf(e);
+  const move = (d) => act(() => { const o = list.map((x) => x.file); o.splice(at, 1); o.splice(at + d, 0, e.file); return call("/emotes/order", "POST", o); });
+  card.replaceChildren(h("h2", {}, e.name || "Emote"),
+    field("Name", text("name", { maxLength: 60 })), field("Chat command, without the !", text("command", { maxLength: 25 })),
+    h("div", { className: "row", style: "margin-bottom: 13px" },
+      h("button", { onclick: () => files(".mp3,.wav,.ogg", false, act(([f]) => call(`/emotes/${e.file}/sound?name=${encodeURIComponent(f.name)}`, "POST", f))) }, e.sound ? "Change sound" : "Add sound"),
+      e.sound ? h("button", { onclick: act(() => call(`/emotes/${e.file}/sound`, "DELETE")) }, "Remove sound") : ""),
+    e.sound ? field("Sound volume", text("volume", { type: "range", min: 0, max: 100 })) : "",
+    h("div", { className: "pair" },
+      field("Movement", pick("animation", choices.animations.map((a) => [a, a === "none" ? "Pop in" : nice(a)]))),
+      field("Colour effect", pick("color", [["none", "None"], ["rainbow", "Rainbow"], ["flash", "Flash"]])),
+      field("Speed", text("speed", { type: "range", min: .25, max: 4, step: .25 })), field("How many", text("count", { type: "number", min: 1, max: 10 })),
+      field("Size", text("size", { type: "number", min: 64, max: 1024, placeholder: "Normal" })), field("Seconds", text("duration", { type: "number", min: 1, max: 15, step: .5, placeholder: "Normal" })),
+      field("Place", pick("position", [["", "Normal"], ...Object.entries(PLACES)])), field("Tilt", text("rotate", { type: "range", min: -180, max: 180 }))),
+    check("mirror", "Mirror"), check("both_ways", "May cross from right to left too"), check("chat", "Viewers can use it"),
+    h("div", { className: "row" }, h("button", { disabled: at === 0, onclick: move(-1) }, "Move forward"), h("button", { disabled: at === list.length - 1, onclick: move(1) }, "Move back"),
+      h("button", { onclick: act(async (ev) => { if (ev.target.dataset.sure) return call("/emotes/" + e.file, "DELETE"); ev.target.dataset.sure = 1; ev.target.textContent = "Click again to delete"; }) }, "Delete")));
+}
+
+// ---- avatar, screens, remote
+function picture(what, label, file, cut) {
+  return h("div", { className: "pad" }, file ? h("img", { src: media(file), alt: label, className: "thumb" }) : h("div", { className: "thumb" }), h("span", {}, label),
+    h("button", { onclick: () => files(PICS, false, act(([f]) => call(`/picture/${what}?cut=${cut()}`, "POST", f))) }, file ? "Change" : "Add"),
+    file ? h("button", { onclick: act(() => call("/picture/" + what, "DELETE")) }, "Remove") : "");
+}
+function avatar() {
+  const t = S.settings.tuber, cut = () => $("cutAvatar").checked;
+  $("avatarPictures").replaceChildren(picture("idle", "Quiet (needed)", t.idle, cut), picture("talk", "Talking", t.talk, cut), picture("idle_blink", "Eyes closed", t.idle_blink, cut), picture("talk_blink", "Talking, eyes closed", t.talk_blink, cut));
+  $("character").replaceChildren(picture("character", S.settings.screens.character ? "Yours" : "Built-in", S.settings.screens.character, () => false));
+}
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+function plan() {
+  const list = S.settings.screens.schedule, save = (l) => call("/settings", "POST", { screens: { schedule: l } });
+  const change = (i, k, number) => act((ev) => save(list.map((p, j) => (j === i ? { ...p, [k]: number ? Number(ev.target.value) : ev.target.value } : p))));
+  $("plan").replaceChildren(...list.map((p, i) => {
+    const day = h("select", { onchange: change(i, "day", true), "aria-label": "Day" }), weeks = h("select", { onchange: change(i, "weeks"), "aria-label": "Weeks" });
+    fill(day, DAYS.map((d, n) => [n, d])); day.value = p.day;
+    fill(weeks, [["every", "Every week"], ["even", "Even weeks"], ["odd", "Odd weeks"]]); weeks.value = p.weeks;
+    return h("div", { className: "row", style: "margin-bottom: 10px" }, h("div", { className: "wide" }, day), h("div", {}, h("input", { type: "time", value: p.time, onchange: change(i, "time"), "aria-label": "Time" })), h("div", { className: "wide" }, weeks),
+      h("button", { onclick: act(() => save(list.filter((_, j) => j !== i))) }, "Remove"));
+  }));
+  $("addPlan").onclick = act(() => save([...list, { day: 5, time: "20:00", weeks: "every" }]));
+}
+async function remote() {
+  const on = S.settings.remote_on;
+  $("newRemote").hidden = !on; $("qr").replaceChildren(); $("remoteUrl").textContent = "";
+  if (!on) return;
+  try {
+    const r = await call("/remote", "GET");
+    const svg = new DOMParser().parseFromString(r.qr, "image/svg+xml").documentElement;
+    $("qr").replaceChildren(svg); $("remoteUrl").textContent = r.url;
+  } catch (e) { $("remoteUrl").textContent = e.message; }
+}
+$("newRemote").onclick = act(async () => { await call("/remote/new"); await remote(); });
+
+// ---- channel
+
+async function loadChannel(name) {
+  channelOf = name;
+  try { const c = await call("/twitch/channel", "GET"); if (channelOf === name) channel = c; } catch (e) { toast(e.message); }
+}
+$("category").oninput = slow(async () => {
+  const q = $("category").value.trim();
+  if (q.length < 2) return $("found").replaceChildren();
+  try {
+    const list = await call("/twitch/categories?q=" + encodeURIComponent(q), "GET");
+    if (q !== $("category").value.trim()) return;
+    $("found").replaceChildren(...list.map((c) => h("button", { onclick: () => { $("category").value = c.name; categoryId = c.id; $("found").replaceChildren(); } }, c.name)));
+  } catch (e) { toast(e.message); }
+});
+$("saveChannel").onclick = act(async () => { await call("/twitch/channel", "POST", { title: $("title").value, category_id: categoryId }); await loadChannel(S.twitch.name); $("channelDialog").close(); toast("Saved."); });
+
+// ---- buttons
+const start = (what) => act(async () => { if (!S.twitch.name && S.settings.site === "twitch") { try { await call("/live/" + what); } catch { await call("/twitch/login"); } } else await call("/live/" + what); });
+$("go").onclick = start("start");
+$("end").onclick = act(() => call("/live/stop"));
+$("test").onclick = start("test");
+$("rec").onclick = act(async () => {
+  if (["off", "failed"].includes(S.record.phase)) return call("/record/start");
+  await call("/record/stop"); toast("Recordings are saved in " + S.record_dir);
+});
+$("site").onchange = act((ev) => call("/settings", "POST", { site: ev.target.value }));
+$("streamKey").onchange = act(async (ev) => { await call("/settings", "POST", { stream_key: ev.target.value }); ev.target.value = ""; toast("Key saved."); });
+$("mute").onclick = $("muteBig").onclick = act(() => call("/mute/" + !S.muted));
+const gameKey = () => S.settings.mode === "game" ? "computer" : "sound";
+$("muteGame").onclick = act(() => {
+  const s = S.settings, off = s.game_volume === 0; // muted before the mixer page was switched on
+  return call("/settings", "POST", { ...(off || !s.mixing ? { game_volume: off ? gameBefore || 100 : 0 } : {}),
+    ...(s.mixing ? { mixer: { [gameKey()]: { mute: !off && !s.mixer[gameKey()].mute } } } : {}) });
+});
+$("cameraBig").onclick = act(() => call("/settings", "POST", { camera_on: !S.settings.camera_on }));
+$("who").onclick = act(() => call(S.twitch.name ? "/twitch/logout" : "/twitch/login"));
+$("openTwitch").onclick = act(() => call("/open", "POST", { url: S.twitch.code.url }));
+$("cancelLogin").onclick = act(() => call("/twitch/logout"));
+$("login").oncancel = $("cancelLogin").onclick;
+$("postList").onclick = act(async () => { if (!S.twitch.name) throw new Error("Log in with Twitch first."); await call("/twitch/list"); });
+$("spawn").onfocus = (e) => e.target.select();
+function askQuit() { $("quitTitle").textContent = ["off", "failed"].includes(S?.stream.phase) ? "You are still recording" : S?.testing ? "Your test stream is still running" : "You are live"; $("quit").showModal(); }
+$("quitYes").onclick = () => window.ipc?.postMessage("quit");
+$("quitNo").onclick = () => $("quit").close();
+for (const id of [...LINES.map((k) => "pick" + k), "mic", "cam1", "cam2", "card"]) $(id).addEventListener("pointerdown", () => loadChoices().catch(() => {}));
+addEventListener("keydown", (e) => {  // where the system doesn't allow hotkeys during a game (Wayland)
+  if (!e.ctrlKey || !e.shiftKey || choices.os !== "linux" || !S) return;
+  const d = /^Digit(\d)$/.exec(e.code);
+  if (e.code === "KeyM") { e.preventDefault(); $("mute").click(); }
+  else if (d) { e.preventDefault(); const x = S.settings.emotes.list[(Number(d[1]) + 9) % 10]; if (x) act(() => call(`/emotes/${x.file}/fire`))(); }
+});
+
+document.addEventListener("visibilitychange", show);
+(async function loop(first = true) {
+  if (first || !document.hidden) {
+    try { await refresh(); if (first) await loadChoices().then(show); } catch (e) { if (!first) toast("The app is not answering. Start it again."); }
+  }
+  setTimeout(() => loop(!S), document.hidden ? 1000 : 250);
+})();
+// asking for every window and device is work, so only while you are choosing
+setInterval(() => document.hidden || $("welcome").hidden || loadChoices().catch(() => {}), 10000);
+</script>
+</body>
+</html>

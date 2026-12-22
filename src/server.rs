@@ -1,0 +1,684 @@
+//! The app's own pages and buttons, served to its window on this computer, and the optional phone remote.
+use crate::engine::{Engine, Role, decode};
+use crate::overlay::Screen;
+use crate::settings::{Emote, Item, Settings, Site, Source, command_of, random_key, safe_name};
+use crate::sources;
+use crate::sprite::{Sprite, remove_background};
+use crate::stream::Target;
+use crate::twitch::{Cooldowns, Twitch, find, media_name};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const REMOTE_PORT: u16 = 8791;
+const MAX_UPLOAD: usize = 20 << 20;
+
+pub struct App {
+    pub engine: Arc<Engine>,
+    pub twitch: Arc<Twitch>,
+    /// only our own window knows it, so no website can press our buttons
+    pub key: String,
+    pub port: u16,
+    cool: Mutex<Cooldowns>,
+    /// the running stream is only a test that viewers can't see
+    testing: std::sync::atomic::AtomicBool,
+    pub remote: tokio::sync::Notify,
+    remote_problem: Mutex<String>,
+}
+
+type Shared = State<Arc<App>>;
+
+/// An error the user gets to read.
+struct Oops(StatusCode, String);
+
+impl IntoResponse for Oops {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<String> for Oops {
+    fn from(text: String) -> Self {
+        Oops(StatusCode::BAD_REQUEST, text)
+    }
+}
+
+type Answer = Result<Json<Value>, Oops>;
+
+fn missing() -> Oops {
+    Oops(StatusCode::NOT_FOUND, "That is not here (anymore).".into())
+}
+
+fn ok() -> Answer {
+    Ok(Json(json!({})))
+}
+
+/// Compares without giving away, through timing, how much was right.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn query_key(r: &Request) -> &str {
+    r.uri().query().unwrap_or_default().split('&').find_map(|p| p.strip_prefix("key=")).unwrap_or_default()
+}
+
+/// The host check stops a website that points its own name at this computer.
+fn allowed(app: &App, r: &Request) -> bool {
+    let head = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let spawn = r.uri().path().starts_with("/spawn/"); // has its own key
+    head("host") == format!("127.0.0.1:{}", app.port) && (spawn || same(head("x-key"), &app.key) || same(query_key(r), &app.key))
+}
+
+async fn guard(State(app): Shared, r: Request, next: Next) -> Response {
+    if !allowed(&app, &r) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(r).await
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/", get(|| async { Html(include_str!("../ui/index.html")) }))
+        .route("/state", get(state))
+        .route("/choices", get(choices))
+        .route("/settings", post(settings))
+        .route("/preview", get(preview))
+        .route("/thumb", get(thumb))
+        .route("/font", get(|| async { ([(header::CONTENT_TYPE, "font/woff2")], include_bytes!("../ui/bricolage.woff2").as_slice()) }))
+        .route("/media/{file}", get(media))
+        .route("/mute/{on}", post(mute))
+        .route("/screen/{screen}", post(screen))
+        .route("/again", post(again))
+        .route("/live/{what}", post(live))
+        .route("/record/{what}", post(record))
+        .route("/twitch/login", post(login))
+        .route("/twitch/logout", post(async |State(app): Shared| { app.twitch.log_out(); ok() }))
+        .route("/twitch/channel", get(channel).post(set_channel))
+        .route("/twitch/categories", get(categories))
+        .route("/twitch/list", post(async |State(app): Shared| { app.twitch.post_list(&app.engine); ok() }))
+        .route("/emotes", post(add_emote))
+        .route("/emotes/order", post(order))
+        .route("/emotes/{file}", post(change_emote).delete(delete_emote))
+        .route("/emotes/{file}/fire", post(fire))
+        .route("/emotes/{file}/sound", post(add_sound).delete(delete_sound))
+        .route("/scenes/{scene}/picture", post(add_scene_picture))
+        .route("/picture/{what}", post(add_picture).delete(delete_picture))
+        .route("/remote", get(remote_info))
+        .route("/remote/new", post(new_remote_key))
+        .route("/open", post(open))
+        .route("/spawn/{command}", get(spawn))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+impl App {
+    pub fn new(engine: Arc<Engine>, twitch: Arc<Twitch>, key: String, port: u16) -> Arc<Self> {
+        Arc::new(Self {
+            engine,
+            twitch,
+            key,
+            port,
+            cool: Mutex::default(),
+            testing: Default::default(),
+            remote: tokio::sync::Notify::new(),
+            remote_problem: Mutex::default(),
+        })
+    }
+
+    fn set_screen(&self, screen: Screen) {
+        self.engine.show(screen);
+    }
+}
+
+async fn state(State(app): Shared) -> Json<Value> {
+    let e = &app.engine;
+    let tier = e.tier();
+    let level = |r| e.level(r).round();
+    let s = e.store.get();
+    let mut shown = serde_json::to_value(&*s).unwrap_or_default();
+    for secret in ["portal_token", "portal_tokens", "remote_key", "stream_key"] {
+        shown.as_object_mut().map(|o| o.remove(secret));
+    }
+    Json(json!({
+        "settings": shown,
+        "stream": e.stream.status(),
+        "record": e.record.status(),
+        "record_dir": record_dir(&app),
+        "has_key": !s.stream_key.is_empty(),
+        "testing": app.testing.load(std::sync::atomic::Ordering::Relaxed),
+        "built": env!("BUILT").parse::<u64>().unwrap_or(0),
+        "ready": e.measured.load(std::sync::atomic::Ordering::Relaxed),
+        "quality": format!("{}p{}", tier.h, tier.fps),
+        "muted": e.muted.load(std::sync::atomic::Ordering::Relaxed),
+        "screen": e.overlay.screen(),
+        "levels": {"mic": level(Role::Mic), "sound": level(Role::Sound), "computer": level(Role::Computer),
+                   "line1": level(Role::Line(0)), "line2": level(Role::Line(1)), "line3": level(Role::Line(2))},
+        "health": e.health(),
+        "advice": e.advice(),
+        "twitch": {
+            "name": app.twitch.name(), "code": *app.twitch.code.lock().unwrap(), "problem": *app.twitch.problem.lock().unwrap(),
+            "chat_on": *app.twitch.chat_on.lock().unwrap(), "chat": *app.twitch.chat.lock().unwrap(),
+        },
+        "remote_problem": *app.remote_problem.lock().unwrap(),
+        "spawn": format!("http://127.0.0.1:{}/spawn/random?key={}", app.port, s.link_key),
+    }))
+}
+
+async fn choices() -> Json<Value> {
+    // Asking the system for its devices can take a moment
+    let v = tokio::task::spawn_blocking(|| {
+        let cameras: Vec<Value> =
+            sources::names("Video").into_iter().map(|n| json!({"card": sources::looks_like_card(&n), "name": n})).collect();
+        json!({"screens": sources::choices(), "cameras": cameras, "mics": sources::names("Audio"),
+               "animations": crate::settings::ANIMATIONS, "motions": crate::settings::MOTIONS, "os": std::env::consts::OS})
+    });
+    Json(v.await.unwrap_or_default())
+}
+
+async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
+    // Keys and file names are only changed by their own buttons
+    // anything but an object would replace all settings at once
+    let allowed = patch.as_object().is_some_and(|o| {
+        !["remote_key", "link_key", "portal_token", "portal_tokens"].iter().any(|k| o.contains_key(*k))
+            && o.get("emotes").is_none_or(|e| e.is_object() && e.get("list").is_none())
+    });
+    if !allowed {
+        return Err(Oops::from("That can't be changed here.".to_string()));
+    }
+    // a stream key belongs to one site, so it must never go to the next
+    let s = app.engine.store.get();
+    let moved = patch.get("site").is_some_and(|v| *v != json!(s.site))
+        || (!s.server.is_empty() && patch.get("server").is_some_and(|v| v.as_str().map(str::trim) != Some(s.server.as_str())));
+    if let Some(p) = patch.as_object_mut().filter(|_| moved) {
+        p.entry("stream_key").or_insert("".into());
+    }
+    app.engine.store.patch(patch)?;
+    // pictures that left the scenes are not coming back; one that is still used somewhere stays
+    let now = app.engine.store.get();
+    let used = serde_json::to_string(&*now).unwrap_or_default();
+    for file in scene_files(&s).filter(|f| !used.contains(f.as_str())) {
+        delete_media(&app, file);
+    }
+    app.engine.start_extras();
+    app.engine.volumes();
+    app.remote.notify_one();
+    ok()
+}
+
+fn scene_files(s: &Settings) -> impl Iterator<Item = &String> {
+    s.scenes.iter().flat_map(|c| &c.items).filter_map(|i| if let Source::Picture { file } = &i.source { Some(file) } else { None })
+}
+
+/// Puts an uploaded picture in a scene. `ratio` is its width divided by its height.
+async fn add_scene_picture(State(app): Shared, Path(scene): Path<String>, Query(shape): Query<Shape>, raw: Bytes) -> Answer {
+    let file = store_picture(&app, raw, false).await?;
+    let ratio = if shape.ratio.is_finite() && shape.ratio > 0.0 { shape.ratio } else { 1.0 };
+    // as parts of a 16:9 picture, at most a third of it
+    let (w, h) = (ratio * 9.0 / 16.0, 1.0);
+    let k = 0.33 / f32::max(w, h);
+    let item = Item { source: Source::Picture { file: file.clone() }, x: 0.33, y: 0.33, w: w * k, h: h * k, ..Item::default() };
+    let mut found = false;
+    let done = app.engine.store.change(|s| {
+        if let Some(c) = s.scenes.iter_mut().find(|c| c.id == scene && c.items.len() < 20) {
+            c.items.push(item);
+            found = true;
+        }
+    });
+    if done.is_err() || !found {
+        delete_media(&app, &file);
+    }
+    done?;
+    if found { ok() } else { Err(Oops::from("A scene holds at most 20 things.".to_string())) }
+}
+
+#[derive(Deserialize)]
+struct Shape {
+    #[serde(default)]
+    ratio: f32,
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    #[serde(default)]
+    n: u64,
+}
+
+/// The next small JPEG after number `n`, or nothing when the picture stays the same.
+/// One whole picture per request: an endless stream of them got stuck halfway a picture on a Mac.
+async fn preview(State(app): Shared, Query(seen): Query<Seen>) -> Response {
+    let mut watch = app.engine.watch();
+    let next = watch.wait_for(|p| p.0 != 0 && p.0 != seen.n);
+    let Ok(Ok((n, jpeg))) = tokio::time::timeout(std::time::Duration::from_secs(1), next).await.map(|r| r.map(|p| p.clone())) else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    ([(header::CONTENT_TYPE, "image/jpeg".to_string()), (header::CACHE_CONTROL, "no-store".into()), (header::HeaderName::from_static("x-n"), n.to_string())],
+     Bytes::from(jpeg.to_vec())).into_response()
+}
+
+/// A small picture of a window, to recognise it by.
+async fn thumb(Query(ask): Query<Window>) -> Result<Response, Oops> {
+    // one at a time, because each is a short recording
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let jpeg = tokio::task::spawn_blocking(move || sources::snapshot(&ask.id)).await.ok().flatten().ok_or_else(missing)?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], jpeg).into_response())
+}
+
+#[derive(Deserialize)]
+struct Window {
+    id: String,
+}
+
+async fn media(State(app): Shared, Path(file): Path<String>) -> Result<Response, Oops> {
+    serve_media(&app, &file).await
+}
+
+async fn serve_media(app: &App, file: &str) -> Result<Response, Oops> {
+    let kind = match file.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("jpg") => "image/jpeg",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        _ => return Err(missing()),
+    };
+    if !safe_name(file) {
+        return Err(missing());
+    }
+    let raw = tokio::fs::read(app.engine.store.media(file)).await.map_err(|_| missing())?;
+    // File names are never reused, so they can be kept forever
+    Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "max-age=31536000")], raw).into_response())
+}
+
+async fn mute(State(app): Shared, Path(on): Path<bool>) -> Answer {
+    app.engine.muted.store(on, std::sync::atomic::Ordering::Relaxed);
+    app.engine.volumes();
+    ok()
+}
+
+async fn screen(State(app): Shared, Path(screen): Path<Screen>) -> Answer {
+    app.set_screen(screen);
+    ok()
+}
+
+async fn again(State(app): Shared) -> Answer {
+    app.engine.store.change(|s| s.portal_token.clear())?;
+    app.engine.retry();
+    ok()
+}
+
+/// The user's own videos folder where there is one.
+fn record_dir(app: &App) -> std::path::PathBuf {
+    use gstreamer::glib::{UserDirectory, user_special_dir};
+    user_special_dir(UserDirectory::Videos).map_or(app.engine.store.dir.join("recordings"), |d| d.join(crate::APP_NAME))
+}
+
+async fn record(State(app): Shared, Path(what): Path<String>) -> Answer {
+    match what.as_str() {
+        "stop" => app.engine.record.stop(),
+        "start" if app.engine.record.on() => {}
+        "start" if app.engine.store.get().mode.is_none() => {
+            return Err(Oops::from("First choose what you want to show.".to_string()));
+        }
+        "start" => app.engine.send(Target::Folder(record_dir(&app), vec![]))?,
+        _ => return Err(missing()),
+    }
+    ok()
+}
+
+async fn live(State(app): Shared, Path(what): Path<String>) -> Answer {
+    match what.as_str() {
+        "stop" => app.engine.stream.stop(),
+        "start" | "test" => {
+            // a second click must not relabel the stream that is running
+            if app.engine.stream.on() {
+                return ok();
+            }
+            let s = app.engine.store.get();
+            if s.mode.is_none() {
+                return Err(Oops::from("First choose what you want to show.".to_string()));
+            }
+            if s.site != Site::Twitch && what == "test" {
+                return Err(Oops::from("Only Twitch can test without viewers. Record instead.".to_string()));
+            }
+            // ONAIR_RTMP is for trying the app against a local server
+            let url = match std::env::var("ONAIR_RTMP") {
+                Ok(url) => url,
+                Err(_) if s.site != Site::Twitch => s.address()?,
+                Err(_) => app.twitch.address(what == "test").await?,
+            };
+            app.engine.send(Target::Site(url))?;
+            app.testing.store(what == "test", std::sync::atomic::Ordering::Relaxed);
+        }
+        _ => return Err(missing()),
+    }
+    ok()
+}
+
+async fn login(State(app): Shared) -> Answer {
+    Ok(Json(json!(app.twitch.log_in(app.engine.clone()).await?)))
+}
+
+async fn channel(State(app): Shared) -> Answer {
+    Ok(Json(json!(app.twitch.channel().await?)))
+}
+
+#[derive(Deserialize)]
+struct NewChannel {
+    title: String,
+    category_id: String,
+}
+
+async fn set_channel(State(app): Shared, Json(c): Json<NewChannel>) -> Answer {
+    app.twitch.set_channel(&c.title, &c.category_id).await?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct Ask {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    cut: bool,
+}
+
+async fn categories(State(app): Shared, Query(ask): Query<Ask>) -> Answer {
+    Ok(Json(app.twitch.categories(&ask.q).await?))
+}
+
+/// Checks an uploaded picture, cuts out the background if asked, and stores it under a new name.
+async fn store_picture(app: &Arc<App>, raw: Bytes, cut: bool) -> Result<String, Oops> {
+    let app = app.clone();
+    let work = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let (raw, ext) = if cut {
+            remove_background(&raw)?
+        } else {
+            let ext = match raw.get(..4) {
+                Some([0x89, b'P', b'N', b'G']) => "png",
+                Some([b'G', b'I', b'F', _]) => "gif",
+                Some([b'R', b'I', b'F', b'F']) => "webp",
+                _ => "jpg",
+            };
+            (raw.to_vec(), ext)
+        };
+        Sprite::load(&raw)?;
+        let name = media_name(ext);
+        std::fs::write(app.engine.store.media(&name), raw).map_err(|e| format!("Could not save the picture: {e}"))?;
+        Ok(name)
+    });
+    Ok(work.await.map_err(|_| "That picture can't be read.".to_string())??)
+}
+
+fn delete_media(app: &App, file: &str) {
+    if safe_name(file) {
+        app.engine.forget_media(file);
+        let _ = std::fs::remove_file(app.engine.store.media(file));
+    }
+}
+
+async fn add_emote(State(app): Shared, Query(ask): Query<Ask>, raw: Bytes) -> Answer {
+    let file = store_picture(&app, raw, ask.cut).await?;
+    let stem = ask.name.rsplit_once('.').map_or(ask.name.as_str(), |n| n.0).trim().to_string();
+    let stem = if stem.is_empty() { "emote".to_string() } else { stem };
+    app.engine.store.change(|s| {
+        let base = command_of(&stem);
+        // two emotes with the same command would make the second unreachable
+        let taken = |c: &str| s.emotes.list.iter().any(|e| e.command == c);
+        let command = if base.is_empty() || !taken(&base) {
+            base
+        } else {
+            (2..).map(|n| format!("{}{n}", base.chars().take(22).collect::<String>())).find(|c| !taken(c)).unwrap_or_default()
+        };
+        s.emotes.list.push(Emote { file: file.clone(), name: stem.clone(), command, ..Emote::default() });
+    })?;
+    Ok(Json(json!({ "file": file })))
+}
+
+/// Changes one emote through `f`; not found when it's gone.
+fn with_emote(app: &App, file: &str, f: impl FnOnce(&mut Emote)) -> Result<(), Oops> {
+    let mut found = false;
+    app.engine.store.change(|s| {
+        if let Some(e) = s.emotes.list.iter_mut().find(|e| e.file == file) {
+            found = true;
+            f(e);
+        }
+    })?;
+    if found { Ok(()) } else { Err(missing()) }
+}
+
+async fn change_emote(State(app): Shared, Path(file): Path<String>, Json(patch): Json<Value>) -> Answer {
+    let s = app.engine.store.get();
+    let e = s.emotes.list.iter().find(|e| e.file == file).ok_or_else(missing)?;
+    let mut v = serde_json::to_value(e).map_err(|e| e.to_string())?;
+    for (k, new) in patch.as_object().into_iter().flatten() {
+        if k != "file" && k != "sound" {
+            v[k] = new.clone();
+        }
+    }
+    let next: Emote = serde_json::from_value(v).map_err(|e| format!("That setting is not valid: {e}"))?;
+    let command = command_of(&next.command);
+    if !command.is_empty() && s.emotes.list.iter().any(|o| o.file != file && o.command == command) {
+        return Err(Oops::from(format!("Another emote already uses !{command}.")));
+    }
+    with_emote(&app, &file, |e| *e = next)?;
+    ok()
+}
+
+async fn order(State(app): Shared, Json(files): Json<Vec<String>>) -> Answer {
+    app.engine.store.change(|s| {
+        s.emotes.list.sort_by_key(|e| files.iter().position(|f| *f == e.file).unwrap_or(usize::MAX));
+    })?;
+    ok()
+}
+
+async fn delete_emote(State(app): Shared, Path(file): Path<String>) -> Answer {
+    let mut gone = None;
+    app.engine.store.change(|s| {
+        if let Some(i) = s.emotes.list.iter().position(|e| e.file == file) {
+            gone = Some(s.emotes.list.remove(i));
+        }
+    })?;
+    let e = gone.ok_or_else(missing)?;
+    delete_media(&app, &e.file);
+    delete_media(&app, &e.sound);
+    ok()
+}
+
+async fn fire(State(app): Shared, Path(file): Path<String>) -> Answer {
+    let s = app.engine.store.get();
+    app.engine.fire(s.emotes.list.iter().find(|e| e.file == file).ok_or_else(missing)?)?;
+    ok()
+}
+
+async fn add_sound(State(app): Shared, Path(file): Path<String>, Query(ask): Query<Ask>, raw: Bytes) -> Answer {
+    let ext = ask.name.rsplit('.').next().unwrap_or_default().to_lowercase();
+    if !["mp3", "wav", "ogg"].contains(&ext.as_str()) {
+        return Err(Oops::from("Use an MP3, WAV or OGG file.".to_string()));
+    }
+    let name = media_name(&ext);
+    let path = app.engine.store.media(&name);
+    let checked = path.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&checked, raw).map_err(|e| format!("Could not save the sound: {e}"))?;
+        decode(&checked).map(drop).inspect_err(|_| drop(std::fs::remove_file(&checked)))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut old = String::new();
+    with_emote(&app, &file, |e| old = std::mem::replace(&mut e.sound, name)).inspect_err(|_| drop(std::fs::remove_file(&path)))?;
+    delete_media(&app, &old);
+    ok()
+}
+
+async fn delete_sound(State(app): Shared, Path(file): Path<String>) -> Answer {
+    let mut old = String::new();
+    with_emote(&app, &file, |e| old = std::mem::take(&mut e.sound))?;
+    delete_media(&app, &old);
+    ok()
+}
+
+/// The PNGtuber's pictures and the transition character.
+fn set_picture(app: &App, what: &str, name: String) -> Result<(), Oops> {
+    let mut old = None;
+    app.engine.store.change(|s| {
+        let field = match what {
+            "idle" => &mut s.tuber.idle,
+            "talk" => &mut s.tuber.talk,
+            "idle_blink" => &mut s.tuber.idle_blink,
+            "talk_blink" => &mut s.tuber.talk_blink,
+            "character" => &mut s.screens.character,
+            _ => return,
+        };
+        old = Some(std::mem::replace(field, name));
+    })?;
+    delete_media(app, &old.ok_or_else(missing)?);
+    Ok(())
+}
+
+async fn add_picture(State(app): Shared, Path(what): Path<String>, Query(ask): Query<Ask>, raw: Bytes) -> Answer {
+    let name = store_picture(&app, raw, ask.cut).await?;
+    set_picture(&app, &what, name.clone()).inspect_err(|_| delete_media(&app, &name))?;
+    ok()
+}
+
+async fn delete_picture(State(app): Shared, Path(what): Path<String>) -> Answer {
+    set_picture(&app, &what, String::new())?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct Link {
+    url: String,
+}
+
+/// Opens a Twitch page in the normal browser.
+async fn open(Json(link): Json<Link>) -> Answer {
+    if !link.url.starts_with("https://www.twitch.tv/") && !link.url.starts_with("https://dashboard.twitch.tv/") {
+        return Err(missing());
+    }
+    #[cfg(windows)]
+    let (program, first) = ("rundll32", Some("url.dll,FileProtocolHandler"));
+    #[cfg(target_os = "macos")]
+    let (program, first) = ("open", None::<&str>);
+    #[cfg(target_os = "linux")]
+    let (program, first) = ("xdg-open", None::<&str>);
+    std::process::Command::new(program).args(first).arg(&link.url).spawn().map_err(|e| e.to_string())?;
+    ok()
+}
+
+/// For chat bots and stream decks: GET /spawn/<command or random>?key=…
+async fn spawn(State(app): Shared, Path(command): Path<String>, Query(ask): Query<Ask>) -> Answer {
+    let s = app.engine.store.get();
+    if !same(&ask.key, &s.link_key) {
+        return Err(Oops(StatusCode::FORBIDDEN, "Wrong key. Copy the link from the app again.".into()));
+    }
+    let e = find(&s.emotes.list, &command.to_lowercase(), false).ok_or_else(missing)?;
+    if !app.cool.lock().unwrap().ready(&e.file, s.emotes.cooldown_all, s.emotes.cooldown_each) {
+        return Err(Oops(StatusCode::TOO_MANY_REQUESTS, "Too soon after the last one.".into()));
+    }
+    app.engine.fire(e)?;
+    ok()
+}
+
+// ---------- phone remote ----------
+
+/// This computer's address on the home network. Nothing is sent; connecting a UDP socket only picks the route.
+fn home_address() -> Option<IpAddr> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_loopback())
+}
+
+async fn remote_info(State(app): Shared) -> Answer {
+    let ip = home_address().ok_or("This computer is not on a network.".to_string())?;
+    let url = format!("http://{ip}:{REMOTE_PORT}/?key={}", app.engine.store.get().remote_key);
+    let qr = qrcode::QrCode::new(&url).map_err(|e| e.to_string())?;
+    Ok(Json(json!({"url": url, "qr": qr.render::<qrcode::render::svg::Color>().min_dimensions(220, 220).build()})))
+}
+
+async fn new_remote_key(State(app): Shared) -> Answer {
+    app.engine.store.change(|s| s.remote_key = random_key())?;
+    ok()
+}
+
+fn remote_allowed(app: &App, r: &Request) -> bool {
+    let head = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let s = app.engine.store.get();
+    let key = &s.remote_key;
+    // A name instead of an address means a website is trying to pose as us
+    // a kept-open connection outlives the listener, so "off" is checked here too
+    s.remote_on && head("host").parse::<SocketAddr>().is_ok() && (same(head("x-key"), key) || same(query_key(r), key))
+}
+
+async fn remote_guard(State(app): Shared, r: Request, next: Next) -> Response {
+    if !remote_allowed(&app, &r) {
+        return (StatusCode::FORBIDDEN, "Scan the code in the app again.").into_response();
+    }
+    next.run(r).await
+}
+
+async fn remote_state(State(app): Shared) -> Json<Value> {
+    let s = app.engine.store.get();
+    let emotes: Vec<Value> = s.emotes.list.iter().map(|e| json!({"file": e.file, "name": e.name})).collect();
+    Json(json!({"emotes": emotes, "screen": app.engine.overlay.screen(), "stream": app.engine.stream.status(),
+                "muted": app.engine.muted.load(std::sync::atomic::Ordering::Relaxed)}))
+}
+
+fn remote_router(app: Arc<App>) -> Router {
+    // Only what a remote needs: no settings, no login, no going live
+    Router::new()
+        .route("/", get(|| async { Html(include_str!("../ui/remote.html")) }))
+        .route("/state", get(remote_state))
+        .route("/media/{file}", get(async |State(app): Shared, Path(file): Path<String>| {
+            let s = app.engine.store.get();
+            if s.emotes.list.iter().any(|e| e.file == file) { serve_media(&app, &file).await } else { Err(missing()) }
+        }))
+        .route("/emotes/{file}/fire", post(fire))
+        .route("/mute/{on}", post(mute))
+        .route("/screen/{screen}", post(screen))
+        .layer(middleware::from_fn_with_state(app.clone(), remote_guard))
+        .with_state(app)
+}
+
+/// Listens on the home network only while the remote is switched on.
+pub async fn run_remote(app: Arc<App>) {
+    loop {
+        while !app.engine.store.get().remote_on {
+            app.remote.notified().await;
+        }
+        match tokio::net::TcpListener::bind(("0.0.0.0", REMOTE_PORT)).await {
+            Ok(listener) => {
+                app.remote_problem.lock().unwrap().clear();
+                let off = async {
+                    while app.engine.store.get().remote_on {
+                        app.remote.notified().await;
+                    }
+                };
+                tokio::select! {
+                    _ = async { axum::serve(listener, remote_router(app.clone())).await } => {}
+                    _ = off => {}
+                }
+            }
+            Err(e) => {
+                *app.remote_problem.lock().unwrap() = format!("The phone remote can't start: {e}");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    }
+}

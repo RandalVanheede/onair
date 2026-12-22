@@ -1,0 +1,710 @@
+//! Everything the user can set, saved as one settings.json. Values are clamped on load and on every change.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+pub const ANIMATIONS: &[&str] = &[
+    "none", "shake", "bounce", "spin", "spin-slow", "pulse", "heartbeat", "wobble", "jelly", "swing", "grow", "shrink",
+    "zoom", "float", "walk", "run", "fly-by", "throw", "drop", "peek", "spiral-out",
+];
+pub const MOTIONS: &[&str] =
+    &["bounce", "hop", "jelly", "squash", "bob", "tilt", "nod", "pop", "shake", "float", "dance", "none"];
+const POSITIONS: &[&str] = &[
+    "center", "random", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right",
+];
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Game,
+    Phone,
+    Console,
+    Me,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Site {
+    Twitch,
+    Youtube,
+    Other,
+}
+
+/// Every input of the sound mixer. The lines are extra microphones, only used with the mixer page.
+pub const LINES: [&str; 3] = ["line1", "line2", "line3"];
+pub const INPUTS: [&str; 7] = ["mic", "sound", "computer", "effects", LINES[0], LINES[1], LINES[2]];
+
+/// What the mixer page adds to one input.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Strip {
+    /// only for lines: the device, "" = not used
+    pub name: String,
+    /// only for lines: remove noise
+    pub clean: bool,
+    /// only for effects and lines; the others have a volume without this page too
+    pub volume: f64,
+    pub mute: bool,
+    /// silence everything quieter than this loudness, 0 = off
+    pub gate: f32,
+    /// bring loud and quiet closer together
+    pub even: bool,
+}
+
+impl Default for Strip {
+    fn default() -> Self {
+        Self { name: String::new(), clean: true, volume: 100.0, mute: false, gate: 0.0, even: false }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub mode: Option<Mode>,
+    /// "" = not chosen yet, "portal" (Linux asks), "monitor:<n>" or "window:<title>"
+    pub screen: String,
+    pub portal_token: String,
+    pub card: String,
+    pub camera: String,
+    pub camera_on: bool,
+    pub camera_corner: String,
+    pub camera_size: f32,
+    /// "" = the system's default microphone
+    pub mic: String,
+    pub clean_mic: bool,
+    pub mic_volume: f64,
+    pub game_volume: f64,
+    pub computer_on: bool,
+    pub computer_volume: f64,
+    pub hear_game: bool,
+    pub hear_mic: bool,
+    /// who the streamer talks to on a console: "viewers", "discord" or "party"
+    pub talk_to: String,
+    pub quiet_phone: bool,
+    /// scenes replace the fixed picture-plus-camera layout
+    pub advanced: bool,
+    pub scenes: Vec<Scene>,
+    /// the id of the chosen one
+    pub scene: String,
+    /// use the mixer page
+    pub mixing: bool,
+    /// one strip for each of `INPUTS`
+    pub mixer: BTreeMap<String, Strip>,
+    /// also record every input apart
+    pub split_tracks: bool,
+    /// what Linux lets us record again without asking, per extra window
+    pub portal_tokens: BTreeMap<String, String>,
+    pub emotes: EmoteSettings,
+    pub tuber: Tuber,
+    pub screens: Screens,
+    pub site: Site,
+    /// the address of a site we don't know, like rtmps://example.com/app
+    pub server: String,
+    /// for every site but Twitch, which gives us the key itself
+    pub stream_key: String,
+    pub remote_on: bool,
+    pub remote_key: String,
+    pub link_key: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            screen: String::new(),
+            portal_token: String::new(),
+            card: String::new(),
+            camera: String::new(),
+            camera_on: false,
+            camera_corner: "bottom-left".into(),
+            camera_size: 25.0,
+            mic: String::new(),
+            clean_mic: true,
+            mic_volume: 100.0,
+            game_volume: 70.0,
+            computer_on: false,
+            computer_volume: 80.0,
+            hear_game: false,
+            hear_mic: false,
+            talk_to: "viewers".into(),
+            quiet_phone: true,
+            advanced: false,
+            scenes: vec![],
+            scene: String::new(),
+            mixing: false,
+            mixer: BTreeMap::new(),
+            split_tracks: false,
+            portal_tokens: BTreeMap::new(),
+            emotes: EmoteSettings::default(),
+            tuber: Tuber::default(),
+            screens: Screens::default(),
+            site: Site::Twitch,
+            server: String::new(),
+            stream_key: String::new(),
+            remote_on: false,
+            remote_key: random_key(),
+            link_key: random_key(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Scene {
+    pub id: String,
+    pub name: String,
+    /// the first lies at the bottom
+    pub items: Vec<Item>,
+}
+
+/// Something in a scene. Place and size are parts of the picture, 0 to 1.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Item {
+    pub id: String,
+    pub source: Source,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub hidden: bool,
+}
+
+impl Default for Item {
+    fn default() -> Self {
+        Self { id: String::new(), source: Source::Main, x: 0.0, y: 0.0, w: 1.0, h: 1.0, hidden: false }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Source {
+    /// whatever simple mode shows: the game, phone, console or camera
+    Main,
+    Camera { name: String },
+    /// like `Settings::screen`, but "portal:<something unique>" where Linux asks
+    Screen { pick: String },
+    Picture { file: String },
+    Text { text: String, color: String },
+}
+
+impl Source {
+    pub fn is_video(&self) -> bool {
+        matches!(self, Self::Main | Self::Camera { .. } | Self::Screen { .. })
+    }
+
+    fn clean(&mut self) -> bool {
+        match self {
+            Self::Main => true,
+            Self::Camera { name } => !name.is_empty(),
+            Self::Screen { pick } => !pick.is_empty(),
+            Self::Picture { file } => safe_name(file),
+            Self::Text { text, color: c } => {
+                *text = text.chars().filter(|c| *c == '\n' || !c.is_control()).take(300).collect();
+                color(c, "#ffffff");
+                true
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct EmoteSettings {
+    pub chat: bool,
+    pub size: f32,
+    pub position: String,
+    pub duration: f32,
+    pub cooldown_all: f32,
+    pub cooldown_each: f32,
+    /// post the command list in chat every this many minutes, 0 = never
+    pub list_minutes: u32,
+    /// play emote sounds on this computer too
+    pub hear: bool,
+    pub list: Vec<Emote>,
+}
+
+impl Default for EmoteSettings {
+    fn default() -> Self {
+        Self {
+            chat: true,
+            size: 256.0,
+            position: "center".into(),
+            duration: 3.0,
+            cooldown_all: 2.0,
+            cooldown_each: 5.0,
+            list_minutes: 0,
+            hear: true,
+            list: vec![],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Emote {
+    pub file: String,
+    pub name: String,
+    pub command: String,
+    pub sound: String,
+    pub volume: f32,
+    pub animation: String,
+    pub color: String,
+    pub speed: f32,
+    pub count: u32,
+    pub mirror: bool,
+    pub both_ways: bool,
+    pub chat: bool,
+    pub rotate: f32,
+    pub size: Option<f32>,
+    pub position: Option<String>,
+    pub duration: Option<f32>,
+}
+
+impl Default for Emote {
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            name: String::new(),
+            command: String::new(),
+            sound: String::new(),
+            volume: 100.0,
+            animation: "none".into(),
+            color: "none".into(),
+            speed: 1.0,
+            count: 1,
+            mirror: false,
+            both_ways: true,
+            chat: true,
+            rotate: 0.0,
+            size: None,
+            position: None,
+            duration: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Tuber {
+    pub on: bool,
+    pub idle: String,
+    pub talk: String,
+    pub idle_blink: String,
+    pub talk_blink: String,
+    pub threshold: f32,
+    pub motion: String,
+    pub intensity: f32,
+    pub speed: f32,
+    pub sparkles: bool,
+    pub hop: bool,
+    pub corner: String,
+    pub size: f32,
+    pub ring: String,
+    pub ring_color: String,
+    pub ring_size: f32,
+    pub ring_y: f32,
+}
+
+impl Default for Tuber {
+    fn default() -> Self {
+        Self {
+            on: false,
+            idle: String::new(),
+            talk: String::new(),
+            idle_blink: String::new(),
+            talk_blink: String::new(),
+            threshold: 45.0,
+            motion: "bounce".into(),
+            intensity: 100.0,
+            speed: 1.0,
+            sparkles: false,
+            hop: true,
+            corner: "bottom-right".into(),
+            size: 40.0,
+            ring: "none".into(),
+            ring_color: "#01c9fd".into(),
+            ring_size: 80.0,
+            ring_y: 50.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Screens {
+    pub ground: String,
+    pub night: String,
+    pub accent: String,
+    pub glow: String,
+    pub transition: f32,
+    pub ending_minutes: u32,
+    pub bar: bool,
+    pub bar_follow: bool,
+    pub bar_sub: bool,
+    pub bar_cheer: bool,
+    pub schedule: Vec<Planned>,
+    /// uploaded character that pulls the next screen down, "" = the built-in one
+    pub character: String,
+    pub follow: String,
+    pub sub: String,
+    pub cheer: String,
+}
+
+impl Default for Screens {
+    fn default() -> Self {
+        Self {
+            ground: "#002ec1".into(),
+            night: "#170736".into(),
+            accent: "#f80af8".into(),
+            glow: "#01c9fd".into(),
+            transition: 2.0,
+            ending_minutes: 5,
+            bar: false,
+            bar_follow: true,
+            bar_sub: true,
+            bar_cheer: true,
+            schedule: vec![],
+            character: String::new(),
+            follow: String::new(),
+            sub: String::new(),
+            cheer: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Planned {
+    /// 0 = Monday
+    pub day: u32,
+    pub time: String,
+    /// "every", "even" or "odd" ISO week
+    pub weeks: String,
+}
+
+pub fn random_key() -> String {
+    use rand::distr::{Alphanumeric, SampleString};
+    Alphanumeric.sample_string(&mut rand::rng(), 24)
+}
+
+fn one_of(v: &mut String, allowed: &[&str]) {
+    if !allowed.contains(&v.as_str()) {
+        *v = allowed[0].into();
+    }
+}
+
+fn clamp(v: &mut f32, lo: f32, hi: f32) {
+    *v = if v.is_finite() { v.clamp(lo, hi) } else { lo };
+}
+
+fn color(v: &mut String, fallback: &str) {
+    if v.len() != 7 || !v.starts_with('#') || !v[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        *v = fallback.into();
+    }
+}
+
+/// A bare file name: nothing that could leave the media folder.
+pub fn safe_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 200 && !name.starts_with('.') && !name.contains(['/', '\\', ':', '\0'])
+}
+
+pub fn command_of(text: &str) -> String {
+    text.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(25).collect()
+}
+
+impl Settings {
+    /// Nothing while the mixer page is off, so simple mode never has a mute or filter nobody can see.
+    pub fn strip(&self, input: &str) -> Option<&Strip> {
+        self.mixer.get(input).filter(|_| self.mixing)
+    }
+
+    /// Where to stream when that isn't Twitch, secret key included: never log or show it.
+    pub fn address(&self) -> Result<String, String> {
+        let server = if self.site == Site::Youtube { "rtmps://a.rtmps.youtube.com:443/live2" } else { self.server.trim_end_matches('/') };
+        let host = server.strip_prefix("rtmps://").or(server.strip_prefix("rtmp://")).unwrap_or_default();
+        if !host.split_once('/').is_some_and(|(h, app)| !h.is_empty() && !app.is_empty()) || host.contains(char::is_whitespace) {
+            return Err("The server address has to look like rtmps://example.com/app. Copy it from your streaming site.".into());
+        }
+        if self.stream_key.is_empty() || self.stream_key.contains(char::is_whitespace) {
+            return Err("Copy the stream key from your streaming site first, under More.".into());
+        }
+        Ok(format!("{server}/{}", self.stream_key))
+    }
+
+    fn clean_scenes(&mut self) {
+        if self.advanced && self.scenes.is_empty() {
+            // starts as what simple mode shows
+            let mut items = vec![Item::default()];
+            let same = self.mode == Some(Mode::Me) || (self.mode == Some(Mode::Console) && self.camera == self.card);
+            if self.camera_on && !self.camera.is_empty() && !same {
+                let (w, edge) = (self.camera_size / 100.0, 1.0 / 60.0);
+                let x = if self.camera_corner.ends_with("left") { edge } else { 1.0 - w - edge };
+                let y = if self.camera_corner.starts_with("top") { edge } else { 1.0 - w - edge };
+                items.push(Item { source: Source::Camera { name: self.camera.clone() }, x, y, w, ..Item::default() });
+            }
+            self.scenes.push(Scene { name: "Main".into(), items, ..Scene::default() });
+        }
+        self.scenes.truncate(20);
+        let mut seen = HashSet::new();
+        let mut unique = |id: &mut String| {
+            if id.is_empty() || id.len() > 60 || !seen.insert(id.clone()) {
+                *id = random_key();
+            }
+        };
+        for scene in &mut self.scenes {
+            unique(&mut scene.id);
+            scene.name = scene.name.trim().chars().take(40).collect();
+            if scene.name.is_empty() {
+                scene.name = "Scene".into();
+            }
+            scene.items.retain_mut(|i| i.source.clean());
+            scene.items.truncate(20);
+            for i in &mut scene.items {
+                unique(&mut i.id);
+                clamp(&mut i.w, 0.05, 1.0);
+                clamp(&mut i.h, 0.02, 1.0);
+                if i.source.is_video() {
+                    i.h = i.w; // every video is 16:9, like the picture itself
+                }
+                clamp(&mut i.x, 0.0, 1.0 - i.w);
+                clamp(&mut i.y, 0.0, 1.0 - i.h);
+            }
+        }
+        if !self.scenes.iter().any(|c| c.id == self.scene) {
+            self.scene = self.scenes.first().map(|c| c.id.clone()).unwrap_or_default();
+        }
+        let used = |pick: &String| self.scenes.iter().flat_map(|c| &c.items).any(|i| matches!(&i.source, Source::Screen { pick: p } if p == pick));
+        self.portal_tokens.retain(|pick, _| used(pick));
+    }
+
+    fn clean(&mut self) {
+        for v in [&mut self.server, &mut self.stream_key] {
+            *v = v.trim().chars().take(500).collect();
+        }
+        let corners = ["bottom-left", "bottom-right", "top-left", "top-right"];
+        one_of(&mut self.camera_corner, &corners);
+        clamp(&mut self.camera_size, 10.0, 50.0);
+        self.mixer.retain(|k, _| INPUTS.contains(&k.as_str()));
+        for k in INPUTS {
+            clamp(&mut self.mixer.entry(k.into()).or_default().gate, 0.0, 80.0);
+        }
+        let volumes = self.mixer.values_mut().map(|m| &mut m.volume);
+        for v in [&mut self.mic_volume, &mut self.game_volume, &mut self.computer_volume].into_iter().chain(volumes) {
+            *v = if v.is_finite() { v.clamp(0.0, 150.0) } else { 100.0 };
+        }
+        self.clean_scenes();
+        one_of(&mut self.talk_to, &["viewers", "discord", "party"]);
+        for key in [&mut self.remote_key, &mut self.link_key] {
+            if key.len() < 16 {
+                *key = random_key();
+            }
+        }
+        let e = &mut self.emotes;
+        clamp(&mut e.size, 64.0, 1024.0);
+        one_of(&mut e.position, POSITIONS);
+        clamp(&mut e.duration, 1.0, 15.0);
+        clamp(&mut e.cooldown_all, 0.0, 600.0);
+        clamp(&mut e.cooldown_each, 0.0, 600.0);
+        e.list_minutes = e.list_minutes.min(60);
+        e.list.retain(|x| safe_name(&x.file));
+        for x in &mut e.list {
+            x.name = x.name.chars().take(60).collect();
+            x.command = command_of(&x.command);
+            if !x.sound.is_empty() && !safe_name(&x.sound) {
+                x.sound.clear();
+            }
+            one_of(&mut x.animation, ANIMATIONS);
+            one_of(&mut x.color, &["none", "rainbow", "flash"]);
+            clamp(&mut x.volume, 0.0, 100.0);
+            clamp(&mut x.speed, 0.25, 4.0);
+            clamp(&mut x.rotate, -180.0, 180.0);
+            x.count = x.count.clamp(1, 10);
+            if let Some(v) = &mut x.size {
+                clamp(v, 64.0, 1024.0);
+            }
+            if let Some(v) = &mut x.duration {
+                clamp(v, 1.0, 15.0);
+            }
+            if let Some(v) = &mut x.position {
+                one_of(v, POSITIONS);
+            }
+        }
+        let t = &mut self.tuber;
+        for f in [&mut t.idle, &mut t.talk, &mut t.idle_blink, &mut t.talk_blink, &mut self.screens.character] {
+            if !safe_name(f) {
+                f.clear();
+            }
+        }
+        clamp(&mut t.threshold, 1.0, 100.0);
+        one_of(&mut t.motion, MOTIONS);
+        clamp(&mut t.intensity, 10.0, 200.0);
+        clamp(&mut t.speed, 0.5, 2.0);
+        one_of(&mut t.corner, &["bottom-right", "bottom-left", "bottom"]);
+        clamp(&mut t.size, 10.0, 100.0);
+        one_of(&mut t.ring, &["none", "thin", "neon", "double", "disc"]);
+        color(&mut t.ring_color, "#01c9fd");
+        clamp(&mut t.ring_size, 10.0, 150.0);
+        clamp(&mut t.ring_y, 0.0, 100.0);
+        let s = &mut self.screens;
+        color(&mut s.ground, "#002ec1");
+        color(&mut s.night, "#170736");
+        color(&mut s.accent, "#f80af8");
+        color(&mut s.glow, "#01c9fd");
+        clamp(&mut s.transition, 0.5, 6.0);
+        s.ending_minutes = s.ending_minutes.min(120);
+        s.schedule.retain(|p| p.day < 7 && chrono::NaiveTime::parse_from_str(&p.time, "%H:%M").is_ok());
+        s.schedule.truncate(21);
+        for p in &mut s.schedule {
+            one_of(&mut p.weeks, &["every", "even", "odd"]);
+        }
+    }
+}
+
+/// Objects merge, everything else replaces.
+fn merge(into: &mut Value, from: Value) {
+    match (into, from) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                merge(a.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (a, b) => *a = b,
+    }
+}
+
+pub struct Store {
+    pub dir: PathBuf,
+    current: RwLock<Arc<Settings>>,
+}
+
+impl Store {
+    pub fn open(dir: PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir.join("media"))?;
+        let path = dir.join("settings.json");
+        let mut settings = match std::fs::read(&path) {
+            Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|e| {
+                eprintln!("settings.json is unreadable ({e}); kept as settings.broken.json");
+                let _ = std::fs::rename(&path, dir.join("settings.broken.json"));
+                Settings::default()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+            Err(e) => return Err(e),
+        };
+        settings.clean();
+        write_private(&path, &serde_json::to_vec_pretty(&settings)?)?;
+        Ok(Self { dir, current: RwLock::new(Arc::new(settings)) })
+    }
+
+    pub fn get(&self) -> Arc<Settings> {
+        self.current.read().unwrap().clone()
+    }
+
+    pub fn media(&self, name: &str) -> PathBuf {
+        self.dir.join("media").join(name)
+    }
+
+    pub fn change(&self, f: impl FnOnce(&mut Settings)) -> Result<Arc<Settings>, String> {
+        self.update(|s| {
+            f(s);
+            Ok(())
+        })
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Settings) -> Result<(), String>) -> Result<Arc<Settings>, String> {
+        let mut lock = self.current.write().unwrap();
+        let mut next = (**lock).clone();
+        f(&mut next)?;
+        next.clean();
+        let raw = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        write_private(&self.dir.join("settings.json"), &raw).map_err(|e| format!("Could not save your settings: {e}"))?;
+        *lock = Arc::new(next);
+        Ok(lock.clone())
+    }
+
+    pub fn patch(&self, patch: Value) -> Result<Arc<Settings>, String> {
+        self.update(|s| {
+            let mut value = serde_json::to_value(&*s).map_err(|e| e.to_string())?;
+            merge(&mut value, patch);
+            *s = serde_json::from_value(value).map_err(|e| format!("That setting is not valid: {e}"))?;
+            Ok(())
+        })
+    }
+}
+
+/// Through a temp file, so a crash can't truncate it, and readable by this user only (it holds keys and logins).
+pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn other_sites_need_a_real_address_and_a_key() {
+        let mut s = Settings { site: Site::Youtube, ..Settings::default() };
+        assert!(s.address().unwrap_err().contains("stream key"));
+        s.stream_key = " ab-cd ".into();
+        s.clean();
+        assert_eq!(s.address().unwrap(), "rtmps://a.rtmps.youtube.com:443/live2/ab-cd");
+        s.site = Site::Other;
+        for bad in ["", "rtmps://", "rtmp://host", "rtmp:///app", "https://host/app", "rtmp://ho st/app"] {
+            s.server = bad.into();
+            assert!(s.address().is_err(), "{bad}");
+        }
+        s.server = "rtmps://x.live-video.net:443/app/".into();
+        assert_eq!(s.address().unwrap(), "rtmps://x.live-video.net:443/app/ab-cd");
+    }
+
+    #[test]
+    fn scenes_start_as_the_simple_layout_and_stay_valid() {
+        let mut s = Settings { camera: "Cam".into(), camera_on: true, ..Settings::default() };
+        s.clean();
+        assert!(s.scenes.is_empty(), "simple mode has none");
+        s.advanced = true;
+        s.clean();
+        assert_eq!((s.scenes.len(), s.scenes[0].items.len(), s.scene == s.scenes[0].id), (1, 2, true));
+        assert!(s.scenes[0].items[1].y > 0.7);
+        let bad: Vec<Scene> = serde_json::from_value(json!([
+            {"id": "a", "items": [{"id": "a", "x": 9, "w": 0.5, "h": 0.1}, {"source": {"kind": "picture", "file": "../x"}}, {"source": {"kind": "camera", "name": ""}}]},
+            {"id": "a", "name": "  "},
+        ]))
+        .unwrap();
+        (s.scenes, s.scene) = (bad, "gone".into());
+        s.portal_tokens.insert("portal:old".into(), "secret".into());
+        s.clean();
+        let i = &s.scenes[0].items;
+        assert_eq!((i.len(), i[0].x, i[0].h), (1, 0.5, 0.5));
+        assert!(s.scenes[0].id != s.scenes[1].id && i[0].id != "a" && s.scene == "a");
+        assert_eq!((s.scenes[1].name.as_str(), s.portal_tokens.len()), ("Scene", 0));
+    }
+
+    #[test]
+    fn patches_merge_clamp_and_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("onair-{}", random_key()));
+        let store = Store::open(dir.clone()).unwrap();
+        let key = store.get().remote_key.clone();
+        store.patch(json!({"mode": "console", "tuber": {"size": 9999, "motion": "nope"}, "camera_size": 1})).unwrap();
+        store.patch(json!({"emotes": {"list": [{"file": "../../etc/passwd"}, {"file": "a.png", "count": 99}]}})).unwrap();
+        assert!(store.patch(json!({"mode": "nonsense"})).is_err());
+        let s = Store::open(dir.clone()).unwrap().get();
+        assert_eq!(s.mode, Some(Mode::Console));
+        assert_eq!((s.tuber.size, s.tuber.motion.as_str(), s.camera_size), (100.0, "bounce", 10.0));
+        assert_eq!(s.emotes.list.len(), 1);
+        assert_eq!(s.emotes.list[0].count, 10);
+        assert_eq!(s.remote_key, key);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

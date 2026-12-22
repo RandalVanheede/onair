@@ -1,0 +1,948 @@
+//! Draws everything that lies on top of the video: emotes, the PNGtuber, stream screens and the top bar.
+//! Positions are in a 1920x1080 space and scaled to the real canvas.
+use crate::settings::{Emote, Screens, Settings, Source, Store, Tuber};
+use crate::sprite::{Cache, Sprite};
+use resvg::tiny_skia::{
+    BlendMode, Color, FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8, Rect,
+    Stroke, Transform,
+};
+use resvg::usvg;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
+use std::sync::{Arc, Mutex};
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+const EDGE: f32 = 16.0;
+const FADE: f32 = 0.15;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Screen {
+    None,
+    Starting,
+    Brb,
+    Ending,
+    Offline,
+}
+
+struct Copy {
+    at: (f32, f32),
+    left: bool,
+}
+
+struct Spawn {
+    emote: Emote,
+    sprite: Arc<Sprite>,
+    size: f32,
+    secs: f32,
+    start: f64,
+    copies: Vec<Copy>,
+}
+
+struct Sparkle {
+    x: f32,
+    y: f32,
+    size: f32,
+    gold: bool,
+    start: f64,
+}
+
+struct State {
+    spawn: Option<Spawn>,
+    hop: f64,
+    amp: f32,
+    phase: f32,
+    last: f64,
+    blink: f64,
+    sparkles: Vec<Sparkle>,
+    next_sparkle: f64,
+    screen: Screen,
+    before: Screen,
+    changed: f64,
+    svgs: HashMap<String, Arc<Pixmap>>,
+}
+
+pub struct Overlay {
+    store: Arc<Store>,
+    /// the screen asked for and when; drawing one can take a while, and nobody should wait for that
+    wanted: Mutex<(Screen, f64)>,
+    pub cache: Cache,
+    fonts: usvg::FontdbResolver,
+    state: Mutex<State>,
+}
+
+/// Parts of the canvas that were drawn on: x0, y0, x1, y1 in canvas pixels.
+pub type Dirty = Vec<(u32, u32, u32, u32)>;
+
+struct Canvas<'a> {
+    map: &'a mut Pixmap,
+    k: f32,
+    /// things far apart stay apart, so the empty space between them costs nothing
+    dirty: Vec<Rect>,
+}
+
+impl Canvas<'_> {
+    /// Draws a picture whose own pixels are mapped by `t` into 1920x1080 space.
+    fn picture(&mut self, pic: &Pixmap, t: Transform, opacity: f32) {
+        let t = t.post_scale(self.k, self.k);
+        let paint = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear };
+        self.map.draw_pixmap(0, 0, pic.as_ref(), &paint, t, None);
+        self.touch(Rect::from_xywh(0.0, 0.0, pic.width() as f32, pic.height() as f32).and_then(|r| r.transform(t)));
+    }
+
+    fn path(&mut self, path: &resvg::tiny_skia::Path, color: Color, stroke: Option<f32>, t: Transform) {
+        let t = t.post_scale(self.k, self.k);
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
+        paint.set_color(color);
+        let mut pad = 2.0;
+        match stroke {
+            Some(width) => {
+                pad += width;
+                self.map.stroke_path(path, &paint, &Stroke { width, ..Stroke::default() }, t, None)
+            }
+            None => self.map.fill_path(path, &paint, FillRule::Winding, t, None),
+        }
+        self.touch(path.bounds().transform(t).and_then(|r| r.outset(pad, pad)));
+    }
+
+    fn touch(&mut self, r: Option<Rect>) {
+        let Some(mut r) = r else { return };
+        let area = |r: Rect| r.width() * r.height();
+        let mut i = 0;
+        while i < self.dirty.len() {
+            let d = self.dirty[i];
+            let both = Rect::from_ltrb(d.left().min(r.left()), d.top().min(r.top()), d.right().max(r.right()), d.bottom().max(r.bottom()));
+            match both.filter(|b| area(*b) <= area(d) + area(r)) {
+                Some(b) => {
+                    self.dirty.swap_remove(i);
+                    (r, i) = (b, 0); // the bigger box may now reach others
+                }
+                None => i += 1,
+            }
+        }
+        self.dirty.push(r);
+    }
+}
+
+impl Overlay {
+    pub fn new(store: Arc<Store>) -> Self {
+        Self {
+            store,
+            wanted: Mutex::new((Screen::None, -100.0)),
+            cache: Cache::default(),
+            fonts: usvg::FontdbResolver::new(load_fonts),
+            state: Mutex::new(State {
+                spawn: None,
+                hop: -10.0,
+                amp: 0.0,
+                phase: 0.0,
+                last: 0.0,
+                blink: 3.0,
+                sparkles: vec![],
+                next_sparkle: 0.0,
+                screen: Screen::None,
+                before: Screen::None,
+                changed: -100.0,
+                svgs: HashMap::new(),
+            }),
+        }
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.wanted.lock().unwrap().0
+    }
+
+    pub fn show_screen(&self, screen: Screen, now: f64) {
+        let mut w = self.wanted.lock().unwrap();
+        if w.0 != screen {
+            *w = (screen, now);
+        }
+    }
+
+    /// Puts an emote on screen, replacing the one that is there. False if its picture can't be read.
+    pub fn fire(&self, emote: &Emote, now: f64) -> bool {
+        let Some(sprite) = self.cache.get(&self.store.media(&emote.file)) else { return false };
+        let settings = self.store.get();
+        let base = &settings.emotes;
+        let size = emote.size.unwrap_or(base.size);
+        let position = emote.position.as_deref().unwrap_or(&base.position);
+        let position = if emote.count > 1 { "random" } else { position };
+        let copies = (0..emote.count)
+            .map(|_| {
+                let mut at = anchor(position);
+                if emote.animation == "peek" {
+                    at.1 = 1.0;
+                }
+                Copy { at, left: emote.both_ways && rand::random() }
+            })
+            .collect();
+        let mut s = self.state.lock().unwrap();
+        s.spawn = Some(Spawn {
+            emote: emote.clone(),
+            sprite,
+            size,
+            secs: emote.duration.unwrap_or(base.duration),
+            start: now,
+            copies,
+        });
+        if settings.tuber.hop {
+            s.hop = now;
+        }
+        true
+    }
+
+    /// `voice` is the microphone level, 0 to 100. The canvas must be empty.
+    /// Also returns the picture that belongs behind everything, in place of the video, while a full screen shows.
+    pub fn draw(&self, map: &mut Pixmap, now: f64, voice: f32) -> (Option<Arc<Pixmap>>, Dirty) {
+        let settings = self.store.get();
+        let mut state = self.state.lock().unwrap();
+        let (cw, ch) = (map.width(), map.height());
+        let mut c = Canvas { k: cw as f32 / W, map, dirty: vec![] };
+        let (wanted, when) = *self.wanted.lock().unwrap();
+        if wanted != state.screen {
+            let begun = std::time::Instant::now();
+            if wanted != Screen::None {
+                self.still(&mut state, &settings.screens, wanted, c.k);
+            }
+            (state.before, state.screen) = (state.screen, wanted);
+            // the move starts when its picture is ready, so it never begins halfway
+            state.changed = when + begun.elapsed().as_secs_f64();
+        }
+        let still = self.screens(&mut c, &mut state, &settings, now);
+        if still.is_none() {
+            self.tuber(&mut c, &mut state, &settings.tuber, now, voice);
+        }
+        emotes(&mut c, &mut state, now);
+        let dirty = c.dirty.into_iter().filter_map(|d| {
+            let lo = |v: f32, max: u32| (v.floor().max(0.0) as u32).min(max) & !1;
+            let hi = |v: f32, max: u32| (v.ceil().max(0.0) as u32 + 1).min(max).next_multiple_of(2).min(max);
+            let r = (lo(d.left(), cw), lo(d.top(), ch), hi(d.right(), cw), hi(d.bottom(), ch));
+            (r.2 > r.0 && r.3 > r.1).then_some(r)
+        });
+        (still, dirty.collect())
+    }
+
+    fn svg(&self, state: &mut State, svg: String, w: f32, h: f32, k: f32) -> Option<Arc<Pixmap>> {
+        if let Some(hit) = state.svgs.get(&svg) {
+            return Some(hit.clone());
+        }
+        let resolvers = usvg::Resolvers { font: &self.fonts, ..usvg::Resolvers::default() };
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers).map_err(|e| eprintln!("screen: {e}")).ok()?;
+        let mut map = Pixmap::new((w * k).ceil() as u32, (h * k).ceil() as u32)?;
+        resvg::render(&tree, Transform::from_scale(k, k), &mut map.as_mut());
+        if state.svgs.len() > 12 {
+            state.svgs.clear(); // old colours and names
+        }
+        let map = Arc::new(map);
+        state.svgs.insert(svg, map.clone());
+        Some(map)
+    }
+
+    /// A picture or text from a scene, as big as fits in the middle of its box.
+    // shortcut: GIFs show their first picture only, redraw per frame when someone wants moving ones
+    pub fn print(&self, source: &Source, w: u32, h: u32) -> Option<Pixmap> {
+        let mut map = Pixmap::new(w, h)?;
+        let fit = |b: Rect| {
+            let s = (w as f32 / b.width()).min(h as f32 / b.height());
+            Transform::from_translate(w as f32 / 2.0, h as f32 / 2.0).pre_scale(s, s).pre_translate(-b.x() - b.width() / 2.0, -b.y() - b.height() / 2.0)
+        };
+        match source {
+            Source::Picture { file } => {
+                let sprite = self.cache.get(&self.store.media(file))?;
+                let pic = sprite.at(0.0);
+                let t = fit(Rect::from_xywh(0.0, 0.0, pic.width() as f32, pic.height() as f32)?);
+                map.draw_pixmap(0, 0, pic.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() }, t, None);
+            }
+            Source::Text { text, color } => {
+                let lines: String = text.lines().enumerate().map(|(i, l)| format!("<text x='0' y='{}'>{}</text>", (i + 1) * 120, escape(l))).collect();
+                // the dark edge keeps it readable over any game
+                let svg = format!(
+                    "<svg xmlns='http://www.w3.org/2000/svg' width='20000' height='40000'><g font-family='sans-serif' font-size='100' font-weight='700' \
+                     fill='{color}' stroke='#000000' stroke-width='10' stroke-linejoin='round' paint-order='stroke'>{lines}</g></svg>"
+                );
+                let resolvers = usvg::Resolvers { font: &self.fonts, ..usvg::Resolvers::default() };
+                let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers).map_err(|e| eprintln!("text: {e}")).ok()?;
+                let b = tree.root().abs_stroke_bounding_box()?;
+                resvg::render(&tree, fit(b), &mut map.as_mut());
+            }
+            _ => return None,
+        }
+        Some(map)
+    }
+
+    /// A full screen without the parts that move.
+    fn still(&self, state: &mut State, look: &Screens, screen: Screen, k: f32) -> Option<Arc<Pixmap>> {
+        self.svg(state, full_screen(look, screen, chrono::Local::now().naive_local()), W, H, k)
+    }
+
+    /// Returns the backdrop when a screen covers the whole picture; it is not drawn on the canvas then.
+    fn screens(&self, c: &mut Canvas, state: &mut State, settings: &Settings, now: f64) -> Option<Arc<Pixmap>> {
+        let look = &settings.screens;
+        let t = (now - state.changed) as f32 / look.transition;
+        if t >= 1.0 {
+            let still = if state.screen == Screen::None { None } else { self.still(state, look, state.screen, c.k) };
+            self.one_screen(c, state, look, state.screen, 0.0, now, still.is_none());
+            return still;
+        }
+        // The new screen comes down from above and pushes the old one out; the character rides on the seam
+        let own = (!look.character.is_empty()).then(|| self.cache.get(&self.store.media(&look.character))).flatten();
+        let size = 360.0;
+        let seam = -size / 2.0 + (H + size) * ease(t.max(0.0));
+        let (new, old) = (state.screen, state.before);
+        self.one_screen(c, state, look, old, seam.max(0.0), now, true);
+        self.one_screen(c, state, look, new, seam.min(H) - H, now, true);
+        let pic = match &own {
+            Some(sprite) => Some(sprite.at((now - state.changed) as f32).clone()),
+            None => self.svg(state, mascot(look), 300.0, 300.0, c.k).map(|p| (*p).clone()),
+        };
+        if let Some(pic) = pic {
+            let s = size / pic.width().max(pic.height()) as f32;
+            let sway = (t * TAU * 1.5).sin() * 6.0;
+            let at = Transform::from_translate(W / 2.0, seam)
+                .pre_rotate(sway)
+                .pre_scale(s, s)
+                .pre_translate(-(pic.width() as f32) / 2.0, -(pic.height() as f32) / 2.0);
+            c.picture(&pic, at, 1.0);
+        }
+        None
+    }
+
+    fn one_screen(&self, c: &mut Canvas, state: &mut State, look: &Screens, screen: Screen, dy: f32, now: f64, backdrop: bool) {
+        let back = |k: f32| Transform::from_scale(1.0 / k, 1.0 / k);
+        if screen == Screen::None {
+            if look.bar {
+                if let Some((svg, w)) = top_bar(look) {
+                    if let Some(p) = self.svg(state, svg, w, 130.0, c.k) {
+                        c.picture(&p, back(c.k).post_translate((W - w) / 2.0, 20.0 + dy), 1.0);
+                    }
+                }
+            }
+            return;
+        }
+        if backdrop {
+            let Some(p) = self.still(state, look, screen, c.k) else { return };
+            // 848x480 is a little taller than 16:9; without the stretch the game shows below the screen
+            let tall = c.map.height() as f32 / c.k / p.height() as f32;
+            c.picture(&p, Transform::from_scale(1.0 / c.k, tall).post_translate(0.0, dy), 1.0);
+        }
+        // twinkling stars
+        let star = star_path();
+        for i in 0..14 {
+            let f = i as f32;
+            let (x, y) = ((f * 397.0 + 130.0) % W, (f * 211.0 + 70.0) % (H * 0.95));
+            if (400.0..1520.0).contains(&x) && (280.0..800.0).contains(&y) {
+                continue; // behind the sign
+            }
+            let glow = ((now as f32 * (1.2 + f * 0.13) + f).sin() + 1.0) / 2.0;
+            let size = 14.0 + 16.0 * glow;
+            let mut color = hex(if i % 2 == 0 { &look.accent } else { &look.glow });
+            color.set_alpha(0.35 + 0.65 * glow);
+            c.path(&star, color, None, Transform::from_translate(x, y + dy).pre_rotate(glow * 25.0).pre_scale(size, size));
+        }
+        if let Some(m) = self.svg(state, mascot(look), 300.0, 300.0, c.k) {
+            let bob = (now as f32 * TAU / 3.0).sin() * 12.0;
+            c.picture(&m, back(c.k).post_translate(380.0, 390.0 + bob + dy), 1.0);
+        }
+        if screen == Screen::Ending && look.ending_minutes > 0 {
+            let left = 1.0 - ((now - state.changed) as f32 / (look.ending_minutes as f32 * 60.0)).clamp(0.0, 1.0);
+            if let Some(r) = Rect::from_xywh(730.0, 688.0, (780.0 * left).max(1.0), 24.0) {
+                c.path(&PathBuilder::from_rect(r), hex(&look.accent), None, Transform::from_translate(0.0, dy));
+            }
+        }
+    }
+
+    fn tuber(&self, c: &mut Canvas, state: &mut State, t: &Tuber, now: f64, voice: f32) {
+        let dt = ((now - state.last) as f32).clamp(0.0, 0.1);
+        state.last = now;
+        if !t.on || t.idle.is_empty() {
+            return;
+        }
+        let talking = voice >= t.threshold;
+        // At least a third of the motion while talking, the rest follows how loud
+        let loud = ((voice - t.threshold) / (100.0 - t.threshold).max(20.0) * 2.0).clamp(0.0, 1.0);
+        let target = if talking { (0.35 + 0.65 * loud) * t.intensity / 100.0 } else { 0.0 };
+        state.amp += (target - state.amp) * (dt * if target > state.amp { 18.0 } else { 6.0 }).min(1.0);
+        let hz = motion_hz(&t.motion);
+        if talking {
+            state.phase += dt * hz * t.speed * TAU;
+        } else if state.amp < 0.01 {
+            state.phase = 0.0;
+        }
+        if now > state.blink + 0.14 {
+            state.blink = now + 2.5 + rand::random::<f64>() * 3.5;
+        }
+        let blinking = now >= state.blink;
+
+        let size = H * t.size / 100.0;
+        let x = match t.corner.as_str() {
+            "bottom-left" => size / 2.0,
+            "bottom" => W / 2.0,
+            _ => W - size / 2.0,
+        };
+        let feet = Transform::from_translate(x, H);
+        ring(c, t, x, H - size, size);
+
+        let pick = |names: &[&String]| {
+            names.iter().filter(|n| !n.is_empty()).find_map(|n| self.cache.get(&self.store.media(n)))
+        };
+        let sprite = match (talking, blinking) {
+            (true, true) => pick(&[&t.talk_blink, &t.talk, &t.idle]),
+            (true, false) => pick(&[&t.talk, &t.idle]),
+            (false, true) => pick(&[&t.idle_blink, &t.idle]),
+            (false, false) => pick(&[&t.idle]),
+        };
+        let hop = (now - state.hop) as f32 / 0.45;
+        let hop = if (0.0..1.0).contains(&hop) { -0.08 * (hop * PI).sin() * size } else { 0.0 };
+        if let Some(sprite) = sprite {
+            let pic = sprite.at(now as f32);
+            let s = (size / pic.width() as f32).min(size / pic.height() as f32);
+            let t = feet
+                .pre_translate(0.0, hop)
+                .pre_concat(motion(&t.motion, state.phase, state.amp, size))
+                .pre_scale(s, s)
+                .pre_translate(-(pic.width() as f32) / 2.0, -(pic.height() as f32));
+            c.picture(pic, t, 1.0);
+        }
+        if talking && t.sparkles && now > state.next_sparkle {
+            state.next_sparkle = now + 0.16;
+            let side = if rand::random() { 0.08 } else { 0.70 };
+            state.sparkles.push(Sparkle {
+                x: x - size / 2.0 + size * (side + rand::random::<f32>() * 0.22),
+                y: H - size + size * (0.04 + rand::random::<f32>() * 0.4),
+                size: size * (0.03 + rand::random::<f32>() * 0.03),
+                gold: rand::random::<f32>() < 0.6,
+                start: now,
+            });
+        }
+        state.sparkles.retain(|s| now - s.start < 0.8);
+        let star = star_path();
+        for s in &state.sparkles {
+            let p = (now - s.start) as f32 / 0.8;
+            let scale = (p * PI).sin() * s.size;
+            let color = hex(if s.gold { "#ffd84a" } else { "#fffbe8" });
+            c.path(&star, color, None, Transform::from_translate(s.x, s.y).pre_rotate(p * 90.0).pre_scale(scale, scale));
+        }
+    }
+}
+
+/// Runs when a screen is first shown, so starting up stays quick on old computers.
+fn load_fonts() -> usvg::fontdb::Database {
+    let mut fonts = usvg::fontdb::Database::new();
+    fonts.load_system_fonts();
+    let have: Vec<String> = fonts.faces().filter_map(|f| f.families.first().map(|n| n.0.clone())).collect();
+    let nice = ["Fredoka", "Nunito", "Ubuntu", "Segoe UI", "Helvetica Neue", "Arial", "Noto Sans", "DejaVu Sans"];
+    if let Some(name) = nice.iter().find(|n| have.iter().any(|h| h == *n)).map(|n| n.to_string()).or(have.first().cloned()) {
+        fonts.set_sans_serif_family(name);
+    }
+    fonts
+}
+
+fn ring(c: &mut Canvas, t: &Tuber, x: f32, top: f32, size: f32) {
+    let r = size * t.ring_size / 200.0;
+    let Some(circle) = PathBuilder::from_circle(x, top + size * t.ring_y / 100.0, r) else { return };
+    let color = hex(&t.ring_color);
+    let id = Transform::identity();
+    let mut faded = |alpha: f32, width: f32| {
+        let mut col = color;
+        col.set_alpha(alpha);
+        c.path(&circle, col, Some(width), id);
+    };
+    match t.ring.as_str() {
+        "thin" => faded(1.0, size * 0.009),
+        "neon" => {
+            for (alpha, width) in [(0.12, 0.09), (0.2, 0.06), (0.35, 0.035), (1.0, 0.015)] {
+                faded(alpha, size * width);
+            }
+        }
+        "double" => {
+            faded(1.0, size * 0.034);
+            c.path(&circle, Color::WHITE, Some(size * 0.010), id);
+        }
+        "disc" => c.path(&circle, color, None, id),
+        _ => {}
+    }
+}
+
+fn motion_hz(name: &str) -> f32 {
+    match name {
+        "bounce" => 3.2,
+        "hop" => 2.2,
+        "jelly" => 4.0,
+        "squash" | "pop" => 3.0,
+        "bob" => 1.6,
+        "tilt" => 1.2,
+        "nod" => 2.6,
+        "shake" => 9.0,
+        "dance" => 1.7,
+        _ => 1.0,
+    }
+}
+
+/// Talking motion around the feet. s: sine of the beat, u: its size, a: how strong.
+fn motion(name: &str, phase: f32, a: f32, size: f32) -> Transform {
+    if a < 0.005 {
+        return Transform::identity();
+    }
+    let s = phase.sin();
+    let u = s.abs();
+    let pc = size / 100.0;
+    let mv = |x: f32, y: f32| Transform::from_translate(x * pc, y * pc);
+    match name {
+        "bounce" => mv(0.0, -4.0 * a * u),
+        "hop" => {
+            let q = 0.04 * a * (1.0 - u);
+            mv(0.0, -8.0 * a * u.powf(0.6)).pre_scale(1.0 + q, 1.0 - q)
+        }
+        "jelly" => Transform::from_scale(1.0 + 0.05 * a * s, 1.0 - 0.05 * a * s),
+        "squash" => Transform::from_scale(1.0 + 0.06 * a * u, 1.0 - 0.07 * a * u),
+        "bob" => mv(0.0, 2.5 * a * s),
+        "tilt" => Transform::from_rotate(4.0 * a * s),
+        "nod" => mv(0.0, 1.5 * a * u).pre_scale(1.0, 1.0 - 0.025 * a * u).pre_rotate(1.2 * a * s),
+        "pop" => Transform::from_scale(1.0 + 0.07 * a * u, 1.0 + 0.07 * a * u),
+        "shake" => mv(1.6 * a * s, 0.0),
+        "float" => mv(0.0, -6.0 * a + 1.2 * a * s),
+        "dance" => mv(3.0 * a * s, -2.5 * a * (2.0 * phase).sin().abs()).pre_rotate(5.0 * a * s),
+        _ => Transform::identity(),
+    }
+}
+
+fn anchor(position: &str) -> (f32, f32) {
+    match position {
+        "random" => (rand::random(), rand::random()),
+        "top" => (0.5, 0.0),
+        "bottom" => (0.5, 1.0),
+        "left" => (0.0, 0.5),
+        "right" => (1.0, 0.5),
+        "top-left" => (0.0, 0.0),
+        "top-right" => (1.0, 0.0),
+        "bottom-left" => (0.0, 1.0),
+        "bottom-right" => (1.0, 1.0),
+        _ => (0.5, 0.5),
+    }
+}
+
+/// Keeps the whole emote on screen; one bigger than the screen is centred.
+fn place(f: f32, room: f32, extent: f32) -> f32 {
+    if extent + 2.0 * EDGE >= room { room / 2.0 } else { extent / 2.0 + EDGE + f * (room - extent - 2.0 * EDGE) }
+}
+
+fn emotes(c: &mut Canvas, state: &mut State, now: f64) {
+    let Some(s) = &state.spawn else { return };
+    let t = (now - s.start) as f32;
+    let total = s.secs + FADE;
+    if t >= total {
+        state.spawn = None;
+        return;
+    }
+    let opacity = (t / FADE).min((total - t) / FADE).clamp(0.0, 1.0);
+    let frame = s.sprite.at(t);
+    let tinted = match s.emote.color.as_str() {
+        "flash" if (t * s.emote.speed / 0.2) as u32 % 2 == 1 => Some(recolor(frame, |_, r, g, b| {
+            let l = (luma(r, g, b) * 2.5).min(1.0);
+            (l, l, l)
+        })),
+        "rainbow" => {
+            let shift = t * s.emote.speed / 1.5;
+            Some(recolor(frame, move |x, r, g, b| {
+                let (hr, hg, hb) = hue((x * 2.0 - shift).rem_euclid(1.0));
+                let d = luma(r, g, b) - luma(hr, hg, hb);
+                ((hr + d).clamp(0.0, 1.0), (hg + d).clamp(0.0, 1.0), (hb + d).clamp(0.0, 1.0))
+            }))
+        }
+        _ => None,
+    };
+    let pic = tinted.as_ref().unwrap_or(frame);
+    let k = s.size / pic.width() as f32;
+    let h = pic.height() as f32 * k;
+    for copy in &s.copies {
+        let (x, y) = (place(copy.at.0, W, s.size), place(copy.at.1, H, h));
+        let p = t / total;
+        let dir = if copy.left { -1.0 } else { 1.0 };
+        let across = |dy: f32| {
+            let off = s.size / 2.0 + EDGE;
+            let from = if copy.left { W + off } else { -off };
+            let to = if copy.left { -off } else { W + off };
+            Transform::from_translate(from + (to - from) * p, y + dy).pre_scale(dir, 1.0)
+        };
+        let spot = match s.emote.animation.as_str() {
+            "walk" | "run" => across(0.0),
+            "fly-by" => across((p * 4.0 * PI).sin() * H * 0.1),
+            "throw" => across((H - y + s.size) * (2.0 * p - 1.0).powi(2)),
+            _ => Transform::from_translate(x, y),
+        };
+        let mirror = if s.emote.mirror { -1.0 } else { 1.0 };
+        let at = spot
+            .pre_concat(animation(&s.emote.animation, t * s.emote.speed, s.secs, h))
+            .pre_scale(mirror, 1.0)
+            .pre_rotate(s.emote.rotate)
+            .pre_scale(k, k)
+            .pre_translate(-(pic.width() as f32) / 2.0, -(pic.height() as f32) / 2.0);
+        c.picture(pic, at, opacity);
+    }
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Value at `t` (0..1) between keyframes, easing within each step like CSS does.
+fn keys(t: f32, frames: &[(f32, f32)]) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    for pair in frames.windows(2) {
+        let ((a, va), (b, vb)) = (pair[0], pair[1]);
+        if t <= b {
+            return va + (vb - va) * ease((t - a) / (b - a).max(1e-6));
+        }
+    }
+    frames[frames.len() - 1].1
+}
+
+/// The emote's own movement around its centre, `t` in (sped up) seconds, `h` its height.
+fn animation(name: &str, t: f32, secs: f32, h: f32) -> Transform {
+    let id = Transform::identity;
+    let cycle = |len: f32| (t / len).fract();
+    let once = (t / secs).min(1.0);
+    let scale = |s: f32| Transform::from_scale(s, s);
+    let around = |oy: f32, m: Transform| Transform::from_translate(0.0, oy).pre_concat(m).pre_translate(0.0, -oy);
+    let top = -h / 2.0;
+    let bottom = h / 2.0;
+    match name {
+        "shake" => {
+            let p = cycle(0.09);
+            let x = keys(p, &[(0.0, 0.0), (0.25, -12.0), (0.5, 10.0), (0.75, -8.0), (1.0, 0.0)]);
+            let y = keys(p, &[(0.0, 0.0), (0.25, 6.0), (0.5, -8.0), (0.75, -6.0), (1.0, 0.0)]);
+            let r = keys(p, &[(0.0, 0.0), (0.25, -6.0), (0.5, 5.0), (0.75, -4.0), (1.0, 0.0)]);
+            Transform::from_translate(x, y).pre_rotate(r)
+        }
+        "bounce" => Transform::from_translate(0.0, keys(cycle(0.5), &[(0.0, 0.0), (0.5, -60.0), (1.0, 0.0)])),
+        "spin" => Transform::from_rotate(360.0 * cycle(1.0)),
+        "spin-slow" => Transform::from_rotate(360.0 * cycle(4.0)),
+        "throw" => Transform::from_rotate(360.0 * cycle(0.6)),
+        "pulse" => scale(keys(cycle(0.6), &[(0.0, 1.0), (0.5, 1.18), (1.0, 1.0)])),
+        "heartbeat" => scale(keys(cycle(1.0), &[(0.0, 1.0), (0.15, 1.25), (0.3, 1.1), (0.4, 1.0), (1.0, 1.0)])),
+        "wobble" => {
+            let p = cycle(0.8);
+            let r = keys(p, &[(0.0, 0.0), (0.25, -12.0), (0.75, 12.0), (1.0, 0.0)]);
+            let skew = keys(p, &[(0.0, 0.0), (0.25, 8.0), (0.75, -8.0), (1.0, 0.0)]);
+            Transform::from_rotate(r).pre_concat(Transform::from_skew(skew.to_radians().tan(), 0.0))
+        }
+        "jelly" => {
+            let x = keys(cycle(0.9), &[(0.0, 1.0), (0.3, 1.25), (0.5, 0.8), (0.7, 1.1), (1.0, 1.0)]);
+            Transform::from_scale(x, 2.0 - x)
+        }
+        "swing" => around(top, Transform::from_rotate(keys(cycle(1.0), &[(0.0, 18.0), (0.5, -18.0), (1.0, 18.0)]))),
+        "grow" => scale(1.0 + 1.2 * once * once),
+        "shrink" => scale(1.0 - 0.7 * once * once),
+        "zoom" => scale(1.0 + 5.0 * once.powi(3)),
+        "float" => Transform::from_translate(0.0, -0.35 * H * ease(once)),
+        "walk" => {
+            let p = cycle(0.5);
+            let y = keys(p, &[(0.0, 0.0), (0.25, -14.0), (0.5, 0.0), (0.75, -14.0), (1.0, 0.0)]);
+            let r = keys(p, &[(0.0, -6.0), (0.5, 6.0), (1.0, -6.0)]);
+            around(bottom, Transform::from_translate(0.0, y).pre_rotate(r))
+        }
+        "run" => {
+            let p = cycle(0.26);
+            let y = keys(p, &[(0.0, 0.0), (0.5, -24.0), (1.0, 0.0)]);
+            let r = keys(p, &[(0.0, 12.0), (0.5, 16.0), (1.0, 12.0)]);
+            around(bottom, Transform::from_translate(0.0, y).pre_rotate(r))
+        }
+        "fly-by" => {
+            let p = keys(cycle(0.35), &[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+            Transform::from_scale(1.0, 1.0 - 0.2 * p).pre_rotate(-6.0 * p)
+        }
+        "drop" => {
+            let p = (t / 1.2).min(1.0);
+            let y = if p < 0.45 {
+                -(H + h) * (1.0 - (p / 0.45).powi(2))
+            } else {
+                h * keys(p, &[(0.45, 0.0), (0.6, -0.15), (0.72, 0.0), (0.82, -0.04), (0.92, 0.0), (1.0, 0.0)])
+            };
+            let sx = keys(p, &[(0.0, 1.0), (0.4, 1.0), (0.45, 1.2), (0.6, 1.0), (0.72, 1.08), (0.82, 1.0), (1.0, 1.0)]);
+            around(bottom, Transform::from_translate(0.0, y).pre_scale(sx, 2.0 - sx))
+        }
+        "peek" => {
+            let y = keys(once, &[(0.0, 1.0), (0.2, 0.25), (0.8, 0.25), (1.0, 1.0)]);
+            let r = keys(once, &[(0.0, 0.0), (0.2, 0.0), (0.4, -8.0), (0.6, 8.0), (0.8, 0.0), (1.0, 0.0)]);
+            around(bottom, Transform::from_translate(0.0, y * h + EDGE).pre_rotate(r))
+        }
+        "spiral-out" => {
+            let s = keys(once, &[(0.0, 0.0), (0.1, 1.15), (0.15, 1.0), (0.6, 1.0), (1.0, 0.0)]);
+            Transform::from_rotate(keys(once, &[(0.0, 0.0), (0.6, 0.0), (1.0, 900.0)])).pre_scale(s, s)
+        }
+        "none" => scale(keys(t / 0.9, &[(0.0, 0.0), (0.35, 1.25), (0.6, 0.9), (0.8, 1.0), (1.0, 1.0)])),
+        _ => id(),
+    }
+}
+
+fn luma(r: f32, g: f32, b: f32) -> f32 {
+    0.3 * r + 0.59 * g + 0.11 * b
+}
+
+fn hue(h: f32) -> (f32, f32, f32) {
+    let f = |n: f32| (((h * 6.0 + n) % 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0);
+    (f(0.0), f(4.0), f(2.0))
+}
+
+/// A recoloured copy; `f` gets x (0..1) and the straight colour.
+fn recolor(src: &Pixmap, f: impl Fn(f32, f32, f32, f32) -> (f32, f32, f32)) -> Pixmap {
+    let mut out = src.clone();
+    let w = src.width() as usize;
+    for (i, p) in out.pixels_mut().iter_mut().enumerate() {
+        let a = p.alpha();
+        if a == 0 {
+            continue;
+        }
+        let af = a as f32;
+        let (r, g, b) = f((i % w) as f32 / w as f32, p.red() as f32 / af, p.green() as f32 / af, p.blue() as f32 / af);
+        let q = |v: f32| ((v * af) as u8).min(a);
+        if let Some(n) = PremultipliedColorU8::from_rgba(q(r), q(g), q(b), a) {
+            *p = n;
+        }
+    }
+    out
+}
+
+fn star_path() -> resvg::tiny_skia::Path {
+    let mut b = PathBuilder::new();
+    for (i, (x, y)) in
+        [(0.0, -1.0), (0.16, -0.16), (1.0, 0.0), (0.16, 0.16), (0.0, 1.0), (-0.16, 0.16), (-1.0, 0.0), (-0.16, -0.16)]
+            .into_iter()
+            .enumerate()
+    {
+        if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+    }
+    b.close();
+    b.finish().expect("a star is a valid path")
+}
+
+fn hex(v: &str) -> Color {
+    let n = u32::from_str_radix(v.trim_start_matches('#'), 16).unwrap_or(0xffffff);
+    Color::from_rgba8((n >> 16) as u8, (n >> 8) as u8, n as u8, 255)
+}
+
+fn escape(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .map(|c| match c {
+            '&' => "&amp;".into(),
+            '<' => "&lt;".into(),
+            '>' => "&gt;".into(),
+            '"' => "&quot;".into(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+fn mascot(s: &Screens) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">
+<defs><linearGradient id="b" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="{glow}"/></linearGradient></defs>
+<path d="M50 250V140a100 100 0 0 1 200 0v110l-25-22-25 22-25-22-25 22-25-22-25 22-25-22z" fill="url(#b)" stroke="{night}" stroke-width="10" stroke-linejoin="round"/>
+<ellipse cx="115" cy="140" rx="13" ry="20" fill="{night}"/><ellipse cx="185" cy="140" rx="13" ry="20" fill="{night}"/>
+<circle cx="119" cy="133" r="5" fill="#fff"/><circle cx="189" cy="133" r="5" fill="#fff"/>
+<ellipse cx="92" cy="172" rx="14" ry="8" fill="{accent}" opacity=".6"/><ellipse cx="208" cy="172" rx="14" ry="8" fill="{accent}" opacity=".6"/>
+<path d="M135 172q15 18 30 0" fill="none" stroke="{night}" stroke-width="7" stroke-linecap="round"/></svg>"##,
+        glow = s.glow,
+        night = s.night,
+        accent = s.accent
+    )
+}
+
+fn full_screen(s: &Screens, screen: Screen, now: chrono::NaiveDateTime) -> String {
+    let (title, sub) = match screen {
+        Screen::Starting => ("Starting soon", "Grab a drink, we are almost live"),
+        Screen::Brb => ("Be right back", "Short break, don't go away"),
+        Screen::Ending => ("Ending soon", "Thanks for watching"),
+        _ => ("Offline", "See you next time"),
+    };
+    let base = if screen == Screen::Offline { &s.night } else { &s.ground };
+    let mut chips = String::new();
+    if matches!(screen, Screen::Ending | Screen::Offline) {
+        let y = if screen == Screen::Ending { 760 } else { 690 };
+        for (i, when) in upcoming(&s.schedule, now).iter().take(3).enumerate() {
+            let x = 400 + i * 380;
+            chips += &format!(
+                r##"<rect x="{x}" y="{y}" width="360" height="76" rx="38" fill="#fff" fill-opacity=".1" stroke="{}" stroke-width="4"/><text x="{}" y="{}" font-size="34" text-anchor="middle">{}</text>"##,
+                s.glow,
+                x + 180,
+                y + 50,
+                when.format("%a %-d %b, %H:%M")
+            );
+        }
+    }
+    let timer = if screen == Screen::Ending && s.ending_minutes > 0 {
+        format!(r##"<rect x="720" y="678" width="800" height="44" rx="22" fill="none" stroke="{}" stroke-width="5"/>"##, s.accent)
+    } else {
+        String::new()
+    };
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-weight="700" fill="#fff">
+<defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="{base}" stop-opacity=".8"/><stop offset=".55" stop-color="{base}"/><stop offset="1" stop-color="{night}"/></linearGradient>
+<filter id="f" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="14"/></filter></defs>
+<rect width="1920" height="1080" fill="{night}"/><rect width="1920" height="1080" fill="url(#g)"/>
+<rect x="340" y="330" width="1240" height="330" rx="70" fill="none" stroke="{glow}" stroke-width="16" filter="url(#f)"/>
+<rect x="340" y="330" width="1240" height="330" rx="70" fill="{night}" fill-opacity=".45" stroke="{glow}" stroke-width="8"/>
+<text x="720" y="500" font-size="112" fill="{accent}" filter="url(#f)">{title}</text>
+<text x="720" y="500" font-size="112">{title}</text>
+<text x="724" y="580" font-size="40" fill="{glow}">{sub}</text>{timer}{chips}</svg>"##,
+        night = s.night,
+        glow = s.glow,
+        accent = s.accent
+    )
+}
+
+/// Latest follower, sub and cheer. None while there is nothing to show.
+fn top_bar(s: &Screens) -> Option<(String, f32)> {
+    let items: Vec<(&str, &str)> = [
+        (s.bar_follow, "New follower", s.follow.as_str()),
+        (s.bar_sub, "Latest sub", s.sub.as_str()),
+        (s.bar_cheer, "Latest cheer", s.cheer.as_str()),
+    ]
+    .into_iter()
+    .filter(|(on, _, text)| *on && !text.is_empty())
+    .map(|(_, label, text)| (label, text))
+    .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let w = items.len() as f32 * 440.0 + 40.0;
+    let mut body = String::new();
+    for (i, (label, text)) in items.iter().enumerate() {
+        let x = 50.0 + i as f32 * 440.0;
+        let short: String = text.chars().take(22).collect();
+        body += &format!(
+            r##"<text x="{x}" y="52" font-size="24" fill="{}">{label}</text><text x="{x}" y="90" font-size="34">{}</text>"##,
+            s.glow,
+            escape(&short)
+        );
+    }
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="130" font-family="sans-serif" font-weight="700" fill="#fff">
+<rect x="8" y="8" width="{}" height="100" rx="34" fill="{}" fill-opacity=".88" stroke="{}" stroke-width="6"/>{body}</svg>"##,
+        w - 16.0,
+        s.night,
+        s.glow
+    );
+    Some((svg, w))
+}
+
+/// Planned streams after `now`, soonest first.
+fn upcoming(plan: &[crate::settings::Planned], now: chrono::NaiveDateTime) -> Vec<chrono::NaiveDateTime> {
+    use chrono::{Datelike, Days, NaiveTime};
+    let mut found: Vec<_> = (0..29)
+        .filter_map(|d| now.date().checked_add_days(Days::new(d)))
+        .flat_map(|day| {
+            plan.iter().filter_map(move |p| {
+                let even = day.iso_week().week() % 2 == 0;
+                let week = p.weeks == "every" || even == (p.weeks == "even");
+                let time = NaiveTime::parse_from_str(&p.time, "%H:%M").ok()?;
+                (week && day.weekday().num_days_from_monday() == p.day).then(|| day.and_time(time))
+            })
+        })
+        .filter(|t| *t > now)
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{ANIMATIONS, Planned};
+
+    fn overlay() -> (Overlay, Emote) {
+        let dir = std::env::temp_dir().join(format!("onair-{}", crate::settings::random_key()));
+        let store = Arc::new(Store::open(dir).unwrap());
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255])).save(store.media("a.png")).unwrap();
+        (Overlay::new(store), Emote { file: "a.png".into(), ..Emote::default() })
+    }
+
+    #[test]
+    fn every_animation_shows_and_then_leaves() {
+        let (o, base) = overlay();
+        for name in ANIMATIONS {
+            o.fire(&Emote { animation: name.to_string(), color: "rainbow".into(), ..base.clone() }, 10.0);
+            let seen = (1..30).any(|i| {
+                let mut map = Pixmap::new(960, 540).unwrap();
+                let (_, dirty) = o.draw(&mut map, 10.0 + i as f64 * 0.1, 0.0);
+                // whatever is painted must lie inside the reported area
+                for (n, p) in map.pixels().iter().enumerate() {
+                    if p.alpha() > 0 {
+                        let (x, y) = (n as u32 % 960, n as u32 / 960);
+                        let inside = |d: &(u32, u32, u32, u32)| x >= d.0 && x < d.2 && y >= d.1 && y < d.3;
+                        assert!(dirty.iter().any(inside), "{name}: {x},{y} outside {dirty:?}");
+                    }
+                }
+                map.pixels().iter().any(|p| p.alpha() > 0)
+            });
+            assert!(seen, "{name} never showed");
+            assert!(o.draw(&mut Pixmap::new(960, 540).unwrap(), 14.0, 0.0).1.is_empty(), "{name} stayed");
+        }
+    }
+
+    #[test]
+    fn a_screen_covers_everything_after_its_transition() {
+        let (o, _) = overlay();
+        for s in [Screen::Starting, Screen::Brb, Screen::Ending, Screen::Offline] {
+            o.show_screen(s, 50.0);
+            let mut map = Pixmap::new(960, 540).unwrap();
+            let (still, moving) = o.draw(&mut map, 60.0, 0.0);
+            let still = still.expect("a backdrop");
+            assert!((still.width(), still.height()) == (960, 540) && still.pixels().iter().all(|p| p.alpha() == 255), "{s:?} leaks the game");
+            // only the stars and the character are drawn again and again
+            let area: u32 = moving.iter().map(|d| (d.2 - d.0) * (d.3 - d.1)).sum();
+            assert!(area > 0 && area < 960 * 540 / 5, "{s:?} redraws {area}");
+            o.show_screen(Screen::None, 70.0);
+            let (still, moving) = o.draw(&mut Pixmap::new(960, 540).unwrap(), 80.0, 0.0);
+            assert!(still.is_none() && moving.is_empty());
+        }
+    }
+
+    #[test]
+    fn going_from_screen_to_screen_never_shows_the_game() {
+        let (o, _) = overlay();
+        let draw = |now| {
+            let mut map = Pixmap::new(848, 480).unwrap();
+            let (still, _) = o.draw(&mut map, now, 0.0);
+            (still.is_some(), map.pixels().iter().filter(|p| p.alpha() < 255).count())
+        };
+        o.show_screen(Screen::Starting, 10.0);
+        assert!(draw(60.0).0);
+        o.show_screen(Screen::Brb, 100.0);
+        let mut moving = 0;
+        for i in 0..400 {
+            let (settled, holes) = draw(100.0 + i as f64 * 0.05);
+            if !settled {
+                moving += 1;
+                assert_eq!(holes, 0, "step {i}");
+            }
+        }
+        assert!(moving > 3);
+    }
+
+    #[test]
+    fn things_in_opposite_corners_do_not_drag_the_middle_along() {
+        let mut map = Pixmap::new(1920, 1080).unwrap();
+        let mut c = Canvas { map: &mut map, k: 1.0, dirty: vec![] };
+        c.touch(Rect::from_xywh(0.0, 0.0, 400.0, 130.0));
+        c.touch(Rect::from_xywh(1600.0, 800.0, 300.0, 280.0));
+        assert_eq!(c.dirty.len(), 2);
+        c.touch(Rect::from_xywh(0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(c.dirty.len(), 1);
+    }
+
+    #[test]
+    fn schedule_respects_even_and_odd_weeks() {
+        let at = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
+        let plan = |weeks: &str| vec![Planned { day: 5, time: "15:00".into(), weeks: weeks.into() }];
+        let now = at("2026-12-18 12:00"); // Friday, ISO week 51
+        assert_eq!(upcoming(&plan("every"), now)[0], at("2026-12-19 15:00"));
+        assert_eq!(upcoming(&plan("even"), now)[0], at("2026-12-26 15:00"));
+        assert_eq!(upcoming(&plan("every"), at("2026-12-19 15:00"))[0], at("2026-12-26 15:00"));
+    }
+}
