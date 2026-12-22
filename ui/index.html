@@ -86,7 +86,7 @@ dialog::backdrop { background: #000a; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 10px; }
 .tiles button { border-radius: 6px; min-height: 56px; border: 0; padding: 8px 14px; text-align: left; font-weight: 600; color: #fff; }
 .tiles button[aria-pressed=true] { outline: 3px solid var(--go); outline-offset: 2px; }
-.tiles [data-screen=none], .tiles [data-scene] { background: #c9746b; color: #21112b; overflow-wrap: anywhere; } [data-screen=starting] { background: #2742c9; } [data-screen=brb] { background: #5b2a86; } [data-screen=ending] { background: #8a1f6d; } [data-screen=offline] { background: #2b2545; }
+.tiles [data-screen=none], .tiles [data-scene] { background: #c9746b; color: #21112b; overflow-wrap: anywhere; } [data-screen=starting] { background: #2742c9; } [data-screen=brb] { background: #5b2a86; } [data-screen=ending] { background: #8a1f6d; } [data-screen=offline] { background: #2b2545; } [data-screen=border] { background: #0b6e8c; }
 .keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; padding-bottom: 6px; }
 .key { position: relative; min-height: 116px; padding: 10px; border: 0; border-radius: 16px; background: #fff; color: #1b2a52; font-weight: 600; box-shadow: 0 5px 0 #0005; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 6px; }
 .key:active { transform: translateY(4px); box-shadow: 0 1px 0 #0005; } .key img { width: 64px; height: 64px; object-fit: contain; } .key span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -199,7 +199,10 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
           <div class="field" id="tallServerBox"><label for="tallServer">Server address</label><input id="tallServer" data-set="vertical.server" placeholder="rtmps://…" autocomplete="off" spellcheck="false"></div>
           <div class="field"><label for="tallKey">Stream key</label><input id="tallKey" type="password" autocomplete="off"></div>
           <small class="dim" id="tallHelp"></small></div></div>
-        <div class="card" data-only="scenes"><div class="field"><label for="sceneName">Name of this scene</label><input id="sceneName" maxlength="40"></div><button id="dropScene">Delete this scene</button></div>
+        <div class="card" data-only="scenes"><div class="field"><label for="sceneName">Name of this scene</label><input id="sceneName" maxlength="40"></div>
+          <div class="field"><label for="sceneOver">When you choose it, viewers see</label><select id="sceneOver"></select></div>
+          <div class="pair" id="sceneShapes"><div class="field"><label for="sceneShape">Shape of its window</label><select id="sceneShape"></select></div>
+          <div class="field" id="sceneTallBox"><label for="sceneTall">In the vertical picture</label><select id="sceneTall"></select></div></div><button id="dropScene">Delete this scene</button></div>
       </div>
     </div>
   </section>
@@ -277,6 +280,10 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
         <label class="check"><input type="checkbox" data-set="screens.bar_donation"> Latest donation</label>
         <small class="dim">It hides while a screen like Starting soon covers the picture.</small>
       </div>
+      <div class="card"><h2>Border</h2><p class="dim">The game in a smaller window, with the bar and artwork around it. Pick Border under "Viewers see" on the Stream page. Your camera or avatar fits best on the left.</p>
+        <div class="field"><label for="bSize">Size of the window</label><input id="bSize" type="range" min="40" max="78" data-set="screens.border_size"></div>
+        <div class="pair"><div class="field"><label for="bShape">Shape of the window</label><select id="bShape" class="shapes" data-set="screens.border_shape"></select></div>
+        <div class="field" id="bTallBox"><label for="bTall">In the vertical picture</label><select id="bTall" class="shapes" data-set="screens.border_tall"></select></div></div></div>
       <div class="card"><h2>When you stream</h2><p class="dim">Shown on Ending soon and Offline.</p><div id="plan"></div><button id="addPlan">Add a day</button></div>
     </div>
   </div></section>
@@ -396,7 +403,8 @@ const media = (file) => `/media/${encodeURIComponent(file)}?key=${KEY}`;
 
 const MODES = { game: ["PC game", "A game or window on this computer"], phone: ["Android phone", "Your phone's screen, with a USB cable"],
   console: ["Console", "PlayStation, Xbox or Switch, with a capture card"], me: ["Just me", "Your camera, full screen"] };
-const SCREENS = { none: "Live picture", starting: "Starting soon", brb: "Be right back", ending: "Ending soon", offline: "Offline" };
+const SCREENS = { none: "Live picture", starting: "Starting soon", brb: "Be right back", ending: "Ending soon", offline: "Offline", border: "Border" };
+const SHAPES = ["4:5", "3:4", "1:1", "5:4", "4:3", "3:2", "16:10", "16:9", "18:9", "19:9", "19.5:9", "20:9", "21:9", "32:9"]; // as in art.rs
 const PLACES = { center: "Middle", random: "Random", top: "Top", bottom: "Bottom", left: "Left", right: "Right", "top-left": "Top left", "top-right": "Top right", "bottom-left": "Bottom left", "bottom-right": "Bottom right" };
 const TALK = {
   viewers: "Plug your microphone into this computer. Nothing else is needed.",
@@ -491,6 +499,7 @@ async function firstChoice(mode) {
 }
 for (const [id, name] of Object.entries(SCREENS)) $("screenButtons").append(h("button", { "data-screen": id, onclick: act(() => call("/screen/" + id)) }, name));
 for (const e of all(".places")) fill(e, Object.entries(PLACES));
+for (const e of all(".shapes")) fill(e, SHAPES.map((x) => [x, x]));
 for (const b of all("[data-tab]")) b.onclick = () => { tab = b.dataset.tab; choosing = false; chosen = null; show(); };
 
 function fill(select, options) {
@@ -634,7 +643,7 @@ function show() {
   $("streamKey").placeholder = S.has_key ? "Saved. Paste a new one to replace it." : "Paste it here";
   $("siteHelp").textContent = { twitch: "Nothing to set up: just log in.", youtube: "Copy the stream key from YouTube Studio: Create, Go live, Stream.", other: "Your site shows both where you set up a stream. Anyone with the key can stream as you." }[s.site];
   $("tipToken").placeholder = S.tips ? "Saved. Paste a new one to replace it." : "Paste it here"; if ($("tipStatus").textContent !== S.tips) $("tipStatus").textContent = S.tips; $("tipForget").hidden = !S.tips;
-  $("tallSite").hidden = !s.vertical.live; $("tallServerBox").hidden = s.vertical.site !== "other"; $("tallKey").placeholder = S.tall.has_key ? "Saved. Paste a new one to replace it." : "Paste it here";
+  $("bTallBox").hidden = !s.vertical.on; $("tallSite").hidden = !s.vertical.live; $("tallServerBox").hidden = s.vertical.site !== "other"; $("tallKey").placeholder = S.tall.has_key ? "Saved. Paste a new one to replace it." : "Paste it here";
   $("tallHelp").textContent = s.vertical.site === "youtube" ? "In YouTube Studio, make a stream with a key of its own. Not the key you already use under More." : "Your site shows both where you set up a stream. Anyone with the key can stream as you.";
   $("recordDir").textContent = S.record_dir;
   // what you need while streaming comes first, the setup moves to the bottom
@@ -793,6 +802,7 @@ let editing = Promise.resolve();
 const inTurn = (f) => (editing = editing.catch(() => {}).then(async () => { await refresh(); return f(structuredClone(S.settings.scenes)); }));
 const editScene = (f) => { if (upright()) return inTurn(() => { const c = { items: structuredClone(S.settings.vertical.items) }; f(c); return call("/settings", "POST", { vertical: { items: c.items } }); }); const id = S.settings.scene; return inTurn((list) => { const c = list.find((x) => x.id === id); if (!c) return; f(c, list); return call("/settings", "POST", { scenes: list }); }); };
 const editItem = (id, f) => editScene((c) => { const i = c.items.find((x) => x.id === id); if (i) f(i); });
+const sceneOf = (s) => s.scenes.find((c) => c.id === s.scene);
 const isVideo = (i) => ["main", "camera", "screen"].includes(i.source.kind);
 function itemName({ source: o, blur }) {
   if (blur && upright()) return itemName({ source: o }) + ", blurred";
@@ -811,10 +821,10 @@ function scenes() {
   if (tiles.dataset.key !== made) {
     tiles.dataset.key = made;
     for (const b of tiles.querySelectorAll("[data-scene]")) b.remove();
-    tiles.prepend(...list.map((c) => h("button", { "data-scene": c.id, onclick: act(async () => { chosen = null; await call("/settings", "POST", { scene: c.id }); await call("/screen/none"); }) }, c.name)));
+    tiles.prepend(...list.map((c) => h("button", { "data-scene": c.id, onclick: act(async () => { chosen = null; await call("/do/scene:" + encodeURIComponent(c.id)); }) }, c.name)));
     tiles.querySelector("[data-screen=none]").hidden = list.length > 0;
   }
-  for (const b of tiles.children) b.setAttribute("aria-pressed", b.dataset.scene ? S.screen === "none" && b.dataset.scene === s.scene : b.dataset.screen === S.screen);
+  for (const b of tiles.children) b.setAttribute("aria-pressed", b.dataset.scene ? b.dataset.scene === s.scene && ["none", sceneOf(s).screen].includes(S.screen) : b.dataset.screen === S.screen);
   if (!s.advanced && !upright()) return;
   $("itemsTitle").textContent = upright() ? "In the vertical picture" : "In this scene";
   const pickScene = (c) => h("button", { "aria-pressed": c.id === s.scene, onclick: act(() => { chosen = null; return call("/settings", "POST", { scene: c.id }); }) }, c.name);
@@ -830,6 +840,13 @@ function scenes() {
   if (!c.items.some((i) => i.id === chosen)) chosen = null;
   $("dropScene").disabled = s.scenes.length < 2; $("dropScene").textContent = sureScene ? "Click again to delete" : "Delete this scene";
   if ($("sceneName") !== document.activeElement) $("sceneName").value = c.name;
+  if (!upright()) {
+    fill($("sceneOver"), Object.entries(SCREENS).map(([id, name]) => [id, id === "none" ? "Just this scene" : id === "border" ? "This scene with the border" : name]));
+    const usual = (v) => [["", `The usual (${v})`], ...SHAPES.map((x) => [x, x])];
+    fill($("sceneShape"), usual(s.screens.border_shape)); fill($("sceneTall"), usual(s.screens.border_tall));
+    for (const [id, v] of [["sceneOver", c.screen], ["sceneShape", c.shape], ["sceneTall", c.tall_shape]]) if ($(id) !== document.activeElement) $(id).value = v;
+    $("sceneShapes").hidden = c.screen !== "border"; $("sceneTallBox").hidden = !s.vertical.on;
+  }
   const wayland = choices.screens.some((x) => x.id === "portal");
   fill($("addItem"), [["", "Choose…"], ["main", "Main picture"], ...(upright() ? [["yours", "Your camera"]] : []), ["picture", "Picture…"], ["text", "Text"], ...choices.cameras.map((x) => ["camera:" + x.name, "Camera: " + x.name]),
     ...(wayland ? [["portal", "Window or screen…"]] : choices.screens.map((x) => ["screen:" + x.id, "Window: " + x.name]))]);
@@ -926,6 +943,7 @@ $("layouts").append(...Object.entries(LAYOUTS).map(([name, list]) => { let sure;
 }) }, name); return b; }));
 $("addItem").addEventListener("pointerdown", () => loadChoices().catch(() => {}));
 $("sceneName").onchange = act((ev) => editScene((c) => (c.name = ev.target.value)));
+for (const [id, k] of [["sceneOver", "screen"], ["sceneShape", "shape"], ["sceneTall", "tall_shape"]]) $(id).onchange = act((ev) => { const v = ev.target.value; ev.target.blur(); return editScene((c) => (c[k] = v)); });
 $("dropScene").onclick = act(() => { if (!sureScene) { sureScene = true; return; } sureScene = false; chosen = null; return editScene((c, list) => list.splice(list.indexOf(c), 1)); });
 
 // ---- emotes

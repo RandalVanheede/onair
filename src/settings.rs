@@ -1,4 +1,6 @@
 //! Everything the user can set, saved as one settings.json. Values are clamped on load and on every change.
+use crate::art::SHAPES;
+use crate::overlay::Screen;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -178,6 +180,11 @@ pub struct Scene {
     pub name: String,
     /// the first lies at the bottom
     pub items: Vec<Item>,
+    /// what lies over it when it is chosen
+    pub screen: Screen,
+    /// its own window shapes for the border, "" = the usual one
+    pub shape: String,
+    pub tall_shape: String,
 }
 
 /// The vertical picture: what is in it, and where it goes. Its avatar, emotes and so on are those of the wide one.
@@ -452,6 +459,10 @@ pub struct Screens {
     pub bar_sub: bool,
     pub bar_cheer: bool,
     pub bar_donation: bool,
+    /// the game window in the border: its width in the wide picture in percent, and its shapes
+    pub border_size: f32,
+    pub border_shape: String,
+    pub border_tall: String,
     pub schedule: Vec<Planned>,
     /// uploaded character that pulls the next screen down, "" = the built-in one
     pub character: String,
@@ -475,6 +486,9 @@ impl Default for Screens {
             bar_sub: true,
             bar_cheer: true,
             bar_donation: true,
+            border_size: 70.0,
+            border_shape: SHAPES[0].into(),
+            border_tall: SHAPES[0].into(),
             schedule: vec![],
             character: String::new(),
             follow: String::new(),
@@ -565,6 +579,12 @@ impl Settings {
         address(self.site, &self.server, &self.stream_key)
     }
 
+    /// The shape of the border's window, which a scene can have its own of.
+    pub fn border_shape(&self, tall: bool) -> &str {
+        let own = self.scenes.iter().find(|c| self.advanced && c.id == self.scene).map_or("", |c| if tall { &c.tall_shape } else { &c.shape });
+        if !own.is_empty() { own } else if tall { &self.screens.border_tall } else { &self.screens.border_shape }
+    }
+
     /// What is in the vertical picture now, with the camera's name filled in.
     pub fn tall_items(&self) -> Vec<Item> {
         if !self.vertical.on {
@@ -612,6 +632,11 @@ impl Settings {
                 scene.name = "Scene".into();
             }
             clean_items(&mut scene.items, &mut unique, false);
+            for v in [&mut scene.shape, &mut scene.tall_shape] {
+                if !SHAPES.contains(&v.as_str()) {
+                    v.clear();
+                }
+            }
         }
         clean_items(&mut self.vertical.items, &mut unique, true);
         if !self.scenes.iter().any(|c| c.id == self.scene) {
@@ -728,6 +753,9 @@ impl Settings {
         color(&mut s.accent, "#f80af8");
         color(&mut s.glow, "#01c9fd");
         clamp(&mut s.transition, 0.5, 6.0);
+        clamp(&mut s.border_size, 40.0, 78.0);
+        one_of(&mut s.border_shape, &SHAPES);
+        one_of(&mut s.border_tall, &SHAPES);
         s.ending_minutes = s.ending_minutes.min(120);
         s.schedule.retain(|p| p.day < 7 && chrono::NaiveTime::parse_from_str(&p.time, "%H:%M").is_ok());
         s.schedule.truncate(21);
@@ -817,8 +845,8 @@ pub fn default_shortcuts() -> BTreeMap<String, Shortcut> {
 
 /// Everything a key can do, except "scene:" with the id of a scene. "emote:0" is the first emote in the list.
 pub fn is_action(name: &str) -> bool {
-    const PLAIN: [&str; 16] = [
-        "go_live", "end_stream", "record", "mute", "mute_game", "screen:none", "screen:starting", "screen:brb", "screen:ending", "screen:offline",
+    const PLAIN: [&str; 17] = [
+        "go_live", "end_stream", "record", "mute", "mute_game", "screen:none", "screen:starting", "screen:brb", "screen:ending", "screen:offline", "screen:border",
         "camera", "avatar", "bar", "alerts", "skip_alert", "emote:random",
     ];
     PLAIN.contains(&name) || name.strip_prefix("emote:").and_then(|n| n.parse().ok().filter(|i: &usize| i.to_string() == n)).is_some_and(|n| n < 100)

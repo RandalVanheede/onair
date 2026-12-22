@@ -464,7 +464,8 @@ async fn press(app: Arc<App>, action: &str) -> Answer {
                 return Err(missing());
             }
             let _ = flip(json!({"scene": id})).await?;
-            return screen(me(), Path(Screen::None)).await;
+            let over = s.scenes.iter().find(|c| c.id == id).map_or(Screen::None, |c| c.screen);
+            return screen(me(), Path(over)).await;
         }
         Some(("emote", "random")) => {
             if let Some(e) = find(&s.emotes.list, "random", false) {

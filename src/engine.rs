@@ -59,6 +59,8 @@ struct Crop {
 struct Drawn {
     /// a whole frame in place of the video
     back: Option<Arc<Vec<u8>>>,
+    /// a hole in that for the video: x, y, width, height
+    window: Option<(usize, usize, usize, usize)>,
     layers: Vec<Layer>,
 }
 
@@ -447,7 +449,8 @@ impl Engine {
         let tier = self.tier();
         // One size for all scenes, so switching and small changes don't open it again
         // The vertical picture usually wants all of it, and trying out layouts must not make it blink for viewers either
-        let least = if s.tall_items().iter().any(|i| i.source == *source) { 1.0 } else { 0.0 };
+        let bordered = |c: &Scene| c.screen == Screen::Border && c.items.iter().find(|i| !i.hidden && i.source.is_video()).is_some_and(|i| i.source == *source);
+        let least = if s.tall_items().iter().any(|i| i.source == *source) || s.scenes.iter().any(bordered) { 1.0 } else { 0.0 };
         let widest = s.scenes.iter().flat_map(|c| &c.items).filter(|i| i.source == *source).map(|i| i.w).fold(least, f32::max);
         let (w, h) = if widest > 0.5 { (tier.w, tier.h) } else { camera_size(tier, if widest > 0.25 { 50.0 } else { 25.0 }) };
         match source {
@@ -577,6 +580,47 @@ impl Engine {
         self.place();
         let Some(scene) = self.scene(&s, main.as_ref()) else { return vec![] };
         scene.items.iter().filter(|i| !i.hidden).filter_map(|i| self.part(i, &s, main.as_ref(), tier)).collect()
+    }
+
+    /// What goes on the border: the lowest video in its window, the rest where it always is.
+    fn border_parts(&self, view: &View, (x, y, w, h): (usize, usize, usize, usize)) -> Vec<Part> {
+        let mut parts = self.parts(view);
+        let sharp = |p: &Part| matches!(p, Part::Video { crop, .. } if !crop.as_ref().is_some_and(|c| c.blur));
+        let s = self.store.get();
+        let main = self.main_spec(&s);
+        let first = |items: &[Item]| items.iter().find(|i| !i.hidden && !i.blur && i.source.is_video()).map(|i| i.source.clone());
+        let game = match () {
+            _ if view.tall => first(&s.tall_items()),
+            _ if s.advanced => self.scene(&s, main.as_ref()).and_then(|c| first(&c.items)),
+            _ => Some(Source::Main),
+        };
+        if game.is_none_or(|g| self.picture_of(&g, &s, main.as_ref()).1.is_none()) {
+            // still starting: the window stays empty, or the camera would jump into it
+            parts.retain(|p| sharp(p) && !view.tall);
+            return parts;
+        }
+        let Some(main) = parts.iter().position(sharp) else { return vec![] };
+        let into = |p: &mut Part, (x, y, w, h): (usize, usize, usize, usize)| {
+            if let Part::Video { size, at, crop, .. } = p {
+                (*size, *at) = ((w, h), (x, y));
+                crop.get_or_insert(Crop { part: 0.5, blur: false });
+            }
+        };
+        parts.drain(..main); // lay under the game: would cover the artwork now
+        into(&mut parts[0], (x, y, w, h));
+        if view.tall {
+            // the layout of the vertical picture would cover the artwork: only its next video stays, under the window
+            parts.retain(sharp);
+            parts.truncate(2);
+            let (tier, gap) = (view.tier(), 2 * x.min(y / 4));
+            let high = view.tier().h.saturating_sub(y + h + gap + gap / 2).min(tier.w * 9 / 16 * 9 / 10) & !1;
+            let wide = (high * 16 / 9).min(tier.w) & !1;
+            match parts.get_mut(1) {
+                Some(p) if high >= tier.h / 10 => into(p, ((tier.w - wide) / 2 & !1, (y + h + gap) & !1, wide, high)),
+                _ => parts.truncate(1),
+            }
+        }
+        parts
     }
 
     /// One item as it is now, or nothing while it has no picture.
@@ -973,7 +1017,7 @@ impl Engine {
                 }
                 let back = back.and(desk.kept.as_ref().map(|k| k.2.clone()));
                 let layers = areas.into_iter().map(|a| mix::take_layer(m, a)).collect();
-                *view.drawn.lock().unwrap() = Some(Arc::new(Drawn { back, layers }));
+                *view.drawn.lock().unwrap() = Some(Arc::new(Drawn { back, window: self.overlay.window((tier.w, tier.h), now), layers }));
             }
             std::thread::sleep(Duration::from_millis(1000 / fps).saturating_sub(start.elapsed()).max(Duration::from_millis(5)));
         }
@@ -1061,13 +1105,17 @@ impl Engine {
         // made for another size, a moment before the quality changed? then black is better than a glimpse of the game
         let back = drawn.back.as_ref().map(|b| if b.len() == mix::frame_len(w, h) { b.to_vec() } else { mix::black(w, h) });
         let covered = back.is_some();
-        let mut parts = if covered { vec![] } else { self.parts(view) };
+        let mut parts = match drawn.window {
+            Some(hole) if covered && hole.0 + hole.2 <= w && hole.1 + hole.3 <= h => self.border_parts(view, hole),
+            _ if covered => vec![],
+            _ => self.parts(view),
+        };
         // whatever lies under a picture that fills the frame is never seen
         if let Some(i) = parts.iter().rposition(|p| matches!(p, Part::Video { size, .. } if *size == (w, h))) {
             parts.drain(..i);
         }
         let ground = match parts.first() {
-            Some(Part::Video { pic, from, size, crop: None, .. }) if *size == (w, h) && from == size => Some(pic.clone()),
+            Some(Part::Video { pic, from, size, crop: None, .. }) if !covered && *size == (w, h) && from == size => Some(pic.clone()),
             _ => None,
         };
         if let (Some(pic), 1, true) = (&ground, parts.len(), layer.is_empty()) {
@@ -1259,7 +1307,7 @@ impl Engine {
         } else if ready(Role::Mic) && self.heard[&Role::Mic].quiet_for() > 15 {
             out.push("Your microphone is silent. Is it plugged in, and not muted on the headset?".into());
         }
-        if screen == Screen::None && mode == Mode::Console && !s.card.is_empty() && ready(Role::Picture) {
+        if matches!(screen, Screen::None | Screen::Border) && mode == Mode::Console && !s.card.is_empty() && ready(Role::Picture) {
             let black = {
                 let main = self.main.fresh();
                 let map = main.as_ref().and_then(|b| b.map_readable().ok());

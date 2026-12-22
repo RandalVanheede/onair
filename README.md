@@ -49,6 +49,7 @@ the permissions, unless its signature changes (for example your first Apple cert
 | `src/stream.rs`, `src/encoder.rs` | sending to a streaming site or a file, choosing quality |
 | `src/sound.rs` | sound filters |
 | `src/overlay.rs`, `src/alerts.rs` | emotes, avatar, screens, alerts |
+| `src/art.rs` | the drawings: mascot, icons, top bar, border |
 | `src/twitch.rs`, `src/tips.rs` | Twitch, tips from Streamlabs |
 | `src/server.rs` | the app's page and phone remote |
 | `ui/` | what the user sees |
@@ -80,6 +81,12 @@ layout: start from one of three, drag and stretch things, choose what part of th
 its own ("... vertical.mkv"), and can go live on YouTube or another site together with your normal stream. A Twitch test
 never starts it, because the other site has viewers. It takes a second encoder; when the computer can't keep up, the
 vertical picture loses quality first. Not possible yet: both on the same Twitch channel, and a layout per scene.
+
+## Border
+
+Pick **Border** under "Viewers see": the game plays in a smaller window, with the top bar and artwork around it. Size and shape
+are on the Screens page. A scene can bring the border (or another screen) with it, with its own window shape. In the vertical
+picture the game goes under the bar, with the next video of that layout, usually the camera, below it.
 
 ## Shortcuts
 

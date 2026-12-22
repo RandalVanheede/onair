@@ -1,6 +1,7 @@
 //! Draws everything that lies on top of the video: emotes, the PNGtuber, stream screens and the top bar.
 //! Positions are in a 1920x1080 space, or 1080x1920 for the vertical picture, and scaled to the real canvas.
 use crate::alerts::Alert;
+use crate::art;
 use crate::settings::{Emote, Screens, Settings, Source, Store, Tuber};
 use crate::sprite::{Cache, Sprite};
 use resvg::tiny_skia::{
@@ -19,14 +20,17 @@ const ALERT_OUT: f32 = 0.5;
 const EDGE: f32 = 16.0;
 const FADE: f32 = 0.15;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Screen {
+    #[default]
     None,
     Starting,
     Brb,
     Ending,
     Offline,
+    /// the game in a window, with artwork around it
+    Border,
 }
 
 struct Copy {
@@ -287,14 +291,14 @@ impl Overlay {
         if wanted != state.screen {
             let begun = std::time::Instant::now();
             if wanted != Screen::None {
-                self.still(&mut state, &settings.screens, wanted, &c);
+                self.still(&mut state, &settings, wanted, &c);
             }
             (state.before, state.screen) = (state.screen, wanted);
             // the move starts when its picture is ready, so it never begins halfway
             state.changed = when + begun.elapsed().as_secs_f64();
         }
         let still = self.screens(&mut c, &mut state, &settings, now);
-        if still.is_none() && avatar {
+        if (still.is_none() || state.screen == Screen::Border) && avatar {
             self.tuber(&mut c, &mut state, &settings.tuber, now, voice);
         }
         if pops {
@@ -362,8 +366,29 @@ impl Overlay {
         Some(map)
     }
 
+    /// The window of the border in a picture of this size, once it stands still: its game goes there.
+    pub fn window(&self, (w, h): (usize, usize), now: f64) -> Option<(usize, usize, usize, usize)> {
+        let s = self.store.get();
+        let state = self.state.lock().unwrap();
+        if state.screen != Screen::Border || ((now - state.changed) as f32) < s.screens.transition {
+            return None;
+        }
+        let tall = h > w;
+        let (x, y, gw, gh) = art::window(&s.screens, s.border_shape(tall), tall);
+        // each side on its own: 848x480 is not quite 16:9, and the artwork is stretched to it
+        let (kx, ky) = if tall { (w as f32 / 1080.0, h as f32 / 1920.0) } else { (w as f32 / 1920.0, h as f32 / 1080.0) };
+        let low = |v: f32| v as usize & !1;
+        let high = |v: f32, most: usize| (v.ceil() as usize).next_multiple_of(2).min(most);
+        let (left, top) = (low(x * kx), low(y * ky));
+        Some((left, top, high((x + gw) * kx, w) - left, high((y + gh) * ky, h) - top))
+    }
+
     /// A full screen without the parts that move.
-    fn still(&self, state: &mut State, look: &Screens, screen: Screen, c: &Canvas) -> Option<Arc<Pixmap>> {
+    fn still(&self, state: &mut State, settings: &Settings, screen: Screen, c: &Canvas) -> Option<Arc<Pixmap>> {
+        let look = &settings.screens;
+        if screen == Screen::Border {
+            return self.svg(state, art::border(look, settings.border_shape(c.tall()), c.tall()), c.w, c.h, c.k);
+        }
         self.svg(state, full_screen(look, screen, chrono::Local::now().naive_local(), c.tall()), c.w, c.h, c.k)
     }
 
@@ -372,7 +397,7 @@ impl Overlay {
         let look = &settings.screens;
         let t = (now - state.changed) as f32 / look.transition;
         if t >= 1.0 {
-            let still = if state.screen == Screen::None { None } else { self.still(state, look, state.screen, c) };
+            let still = if state.screen == Screen::None { None } else { self.still(state, settings, state.screen, c) };
             self.one_screen(c, state, settings, state.screen, 0.0, now, still.is_none());
             return still;
         }
@@ -404,19 +429,24 @@ impl Overlay {
         let back = |k: f32| Transform::from_scale(1.0 / k, 1.0 / k);
         if screen == Screen::None {
             if look.bar && (!c.tall() || settings.vertical.bar) {
-                if let Some((svg, w, h)) = top_bar(look, if c.tall() { 2 } else { 4 }) {
-                    if let Some(p) = self.svg(state, svg, w, h, c.k) {
-                        c.picture(&p, back(c.k).post_translate((c.w - w) / 2.0, 20.0 + dy), 1.0);
+                if let Some((bar, bottom)) = art::bar(look, c.tall()) {
+                    let h = bottom + 30.0; // its glow
+                    let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{h}' font-family='sans-serif' font-weight='700'>{}{bar}</svg>", c.w, art::defs(look));
+                    if let Some(p) = self.svg(state, svg, c.w, h, c.k) {
+                        c.picture(&p, back(c.k).post_translate(0.0, dy), 1.0);
                     }
                 }
             }
             return;
         }
         if backdrop {
-            let Some(p) = self.still(state, look, screen, c) else { return };
+            let Some(p) = self.still(state, settings, screen, c) else { return };
             // 848x480 is a little taller than 16:9; without the stretch the game shows below the screen
             let tall = c.map.height() as f32 / c.k / p.height() as f32;
             c.picture(&p, Transform::from_scale(1.0 / c.k, tall).post_translate(0.0, dy), 1.0);
+        }
+        if screen == Screen::Border {
+            return;
         }
         let at = places(c.tall());
         // twinkling stars
@@ -501,7 +531,7 @@ impl Overlay {
                 let border = name * 0.1;
                 let svg = format!(
                     r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700">
-<defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="{ground}"/><stop offset="1" stop-color="{night}"/></linearGradient></defs>
+{defs}<defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="{ground}"/><stop offset="1" stop-color="{night}"/></linearGradient></defs>
 <rect x="{border}" y="{border}" width="{}" height="{}" rx="{}" fill="url(#g)" fill-opacity=".95" stroke="{glow}" stroke-width="{border}"/>
 <g transform="translate({left} {}) scale({})">{}</g>{body}</svg>"##,
                     w - border * 2.0,
@@ -509,7 +539,8 @@ impl Overlay {
                     name * 0.75,
                     pad * 0.95,
                     icon / 100.0,
-                    icon_of(alert.kind, glow),
+                    art::icon(alert.kind, look),
+                    defs = art::defs(look),
                     ground = look.ground,
                     night = look.night,
                 );
@@ -633,12 +664,9 @@ impl Overlay {
 /// Runs when a screen is first shown, so starting up stays quick on old computers.
 fn load_fonts() -> usvg::fontdb::Database {
     let mut fonts = usvg::fontdb::Database::new();
-    fonts.load_system_fonts();
-    let have: Vec<String> = fonts.faces().filter_map(|f| f.families.first().map(|n| n.0.clone())).collect();
-    let nice = ["Fredoka", "Nunito", "Ubuntu", "Segoe UI", "Helvetica Neue", "Arial", "Noto Sans", "DejaVu Sans"];
-    if let Some(name) = nice.iter().find(|n| have.iter().any(|h| h == *n)).map(|n| n.to_string()).or(have.first().cloned()) {
-        fonts.set_sans_serif_family(name);
-    }
+    fonts.load_system_fonts(); // for names in other scripts
+    fonts.load_font_data(include_bytes!("../ui/fredoka.ttf").to_vec());
+    fonts.set_sans_serif_family("Fredoka");
     fonts
 }
 
@@ -927,7 +955,7 @@ fn hex(v: &str) -> Color {
     Color::from_rgba8((n >> 16) as u8, (n >> 8) as u8, n as u8, 255)
 }
 
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')) // not allowed in XML
         .map(|c| match c {
@@ -941,18 +969,7 @@ fn escape(text: &str) -> String {
 }
 
 fn mascot(s: &Screens) -> String {
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">
-<defs><linearGradient id="b" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="{glow}"/></linearGradient></defs>
-<path d="M50 250V140a100 100 0 0 1 200 0v110l-25-22-25 22-25-22-25 22-25-22-25 22-25-22z" fill="url(#b)" stroke="{night}" stroke-width="10" stroke-linejoin="round"/>
-<ellipse cx="115" cy="140" rx="13" ry="20" fill="{night}"/><ellipse cx="185" cy="140" rx="13" ry="20" fill="{night}"/>
-<circle cx="119" cy="133" r="5" fill="#fff"/><circle cx="189" cy="133" r="5" fill="#fff"/>
-<ellipse cx="92" cy="172" rx="14" ry="8" fill="{accent}" opacity=".6"/><ellipse cx="208" cy="172" rx="14" ry="8" fill="{accent}" opacity=".6"/>
-<path d="M135 172q15 18 30 0" fill="none" stroke="{night}" stroke-width="7" stroke-linecap="round"/></svg>"##,
-        glow = s.glow,
-        night = s.night,
-        accent = s.accent
-    )
+    format!("<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'>{}<g transform='translate(0 10) scale(2.142)'>{}</g></svg>", art::defs(s), art::mascot(s))
 }
 
 /// Where things are on a full screen.
@@ -1028,60 +1045,6 @@ fn full_screen(s: &Screens, screen: Screen, now: chrono::NaiveDateTime, tall: bo
         glow = s.glow,
         accent = s.accent
     )
-}
-
-/// A small picture in 100 by 100 for each kind of alert.
-fn icon_of(kind: &str, color: &str) -> String {
-    let path = match kind {
-        "follow" => "M50 88 14 50a22 22 0 0 1 36-28 22 22 0 0 1 36 28z",
-        "sub" => "M50 8 62 38 94 40 69 60 78 92 50 74 22 92 31 60 6 40 38 38z",
-        "bits" => "M50 6 86 56 50 94 14 56z",
-        "power_up" => "M58 4 18 56H46L40 96 82 42H54z",
-        "raid" => "M8 40H52V18L94 50 52 82V60H8z",
-        "streak" => "M52 4C60 28 84 38 82 64A32 32 0 0 1 18 64C18 48 28 42 32 28 40 34 44 40 44 48 52 38 54 22 52 4z",
-        _ => "M50 8A42 42 0 1 0 50 92 42 42 0 1 0 50 8zM44 26H56V44H74V56H56V74H44V56H26V44H44z",
-    };
-    format!("<path d='{path}' fill='{color}' fill-rule='evenodd'/>")
-}
-
-/// Latest follower, sub and cheer, with its width and height. None while there is nothing to show.
-fn top_bar(s: &Screens, per_row: usize) -> Option<(String, f32, f32)> {
-    let items: Vec<(&str, &str)> = [
-        (s.bar_follow, "New follower", s.follow.as_str()),
-        (s.bar_sub, "Latest sub", s.sub.as_str()),
-        (s.bar_cheer, "Latest cheer", s.cheer.as_str()),
-        (s.bar_donation, "Latest donation", s.donation.as_str()),
-    ]
-    .into_iter()
-    .filter(|(on, ..)| *on)
-    .map(|(_, label, text)| (label, if text.is_empty() { "no one yet" } else { text }))
-    .collect();
-    if items.is_empty() {
-        return None;
-    }
-    let w = items.len().min(per_row) as f32 * 440.0 + 40.0;
-    let h = items.len().div_ceil(per_row) as f32 * 86.0 + 44.0;
-    let mut body = String::new();
-    for (i, (label, text)) in items.iter().enumerate() {
-        let (x, y) = (50.0 + (i % per_row) as f32 * 440.0, (i / per_row) as f32 * 86.0);
-        let short: String = text.chars().take(22).collect();
-        body += &format!(
-            r##"<text x="{x}" y="{}" font-size="24" fill="{}">{label}</text><text x="{x}" y="{}" font-size="34">{}</text>"##,
-            y + 52.0,
-            s.glow,
-            y + 90.0,
-            escape(&short)
-        );
-    }
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700" fill="#fff">
-<rect x="8" y="8" width="{}" height="{}" rx="34" fill="{}" fill-opacity=".88" stroke="{}" stroke-width="6"/>{body}</svg>"##,
-        w - 16.0,
-        h - 30.0,
-        s.night,
-        s.glow
-    );
-    Some((svg, w, h))
 }
 
 /// Planned streams after `now`, soonest first.
@@ -1230,14 +1193,30 @@ mod tests {
     #[test]
     fn the_bar_shows_before_anyone_followed() {
         let mut s = Screens { bar_sub: false, ..Screens::default() };
-        let (svg, wide, _) = top_bar(&s, 4).unwrap();
-        let (_, w, h) = top_bar(&s, 2).unwrap();
-        assert_eq!((wide, w, h), (1360.0, 920.0, 216.0));
-        assert_eq!((svg.matches("no one yet").count(), svg.contains("Latest sub")), (3, false));
+        let (svg, _) = art::bar(&s, false).unwrap();
+        assert_eq!((svg.matches("no one yet").count(), svg.contains("Subscriber")), (3, false));
         s.follow = "<Ann>".into();
-        assert!(top_bar(&s, 4).unwrap().0.contains("&lt;Ann&gt;"));
+        assert!(art::bar(&s, true).unwrap().0.contains("&lt;Ann&gt;"));
+        s.follow = "é".repeat(200);
+        assert!(art::bar(&s, false).unwrap().0.contains("éé…"));
         (s.bar_follow, s.bar_cheer, s.bar_donation) = (false, false, false);
-        assert!(top_bar(&s, 4).is_none());
+        assert!(art::bar(&s, false).is_none());
+    }
+
+    #[test]
+    fn the_border_opens_its_window_after_the_transition() {
+        let (o, _) = overlay();
+        o.show_screen(Screen::Border, 10.0);
+        for (w, h) in [(1280, 720), (848, 480), (720, 1280), (360, 640)] {
+            let still = |now| o.draw(&mut Pixmap::new(w, h).unwrap(), now, 0.0).0;
+            still(10.0);
+            assert!(o.window((w as usize, h as usize), 10.5).is_none(), "closed while it moves");
+            assert!(still(60.0).unwrap().pixels().iter().all(|p| p.alpha() == 255));
+            let (x, y, gw, gh) = o.window((w as usize, h as usize), 60.0).unwrap();
+            let art = art::window(&Screens::default(), "16:9", h > w).1 * h as f32 / if h > w { 1920.0 } else { 1080.0 };
+            assert!((y as f32 - art).abs() <= 2.0, "{w}x{h}: {y} beside {art}");
+            assert!([x, y, gw, gh].iter().all(|v| v % 2 == 0) && x + gw <= w as usize && y + gh <= h as usize && gw > 200);
+        }
     }
 
     #[test]
