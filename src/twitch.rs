@@ -351,9 +351,9 @@ impl Twitch {
                             for line in text.lines() {
                                 if line.starts_with("PING") {
                                     let _ = tx.send(Message::text(line.replacen("PING", "PONG", 1))).await;
-                                } else if line.contains(" 001 ") {
+                                } else if from_twitch(line).starts_with("001 ") {
                                     *self.chat_on.lock().unwrap() = true;
-                                } else if line.contains("NOTICE * :Login authentication failed") {
+                                } else if from_twitch(line).starts_with("NOTICE * :Login authentication failed") {
                                     refused = Some(login.access.clone());
                                 } else if let Some((name, said)) = parse_chat(line) {
                                     if said.trim() == "!emotes" && listed.is_none_or(|t| t.elapsed().as_secs() >= 60) {
@@ -460,11 +460,23 @@ fn event_text(kind: &str, e: &Value) -> Option<(&'static str, String)> {
     }
 }
 
+/// "@tags :sender rest" as its three parts. What people type is only ever in the rest.
+fn parts(line: &str) -> Option<(&str, &str, &str)> {
+    let (tags, rest) = line.strip_prefix('@').and_then(|l| l.split_once(' ')).unwrap_or(("", line));
+    let (sender, rest) = rest.strip_prefix(':')?.split_once(' ')?;
+    Some((tags, sender, rest))
+}
+
+/// What Twitch itself says, not a viewer who types the same words.
+fn from_twitch(line: &str) -> &str {
+    parts(line).filter(|p| p.1 == "tmi.twitch.tv").map_or("", |p| p.2)
+}
+
 /// "@tags :nick!user@host PRIVMSG #channel :text" as (name, text).
 fn parse_chat(line: &str) -> Option<(String, String)> {
-    let (tags, rest) = line.strip_prefix('@').and_then(|l| l.split_once(' ')).unwrap_or(("", line));
-    let (nick, rest) = rest.strip_prefix(':')?.split_once('!')?;
-    let (_, text) = rest.split_once(" PRIVMSG #")?.1.split_once(" :")?;
+    let (tags, sender, rest) = parts(line)?;
+    let (nick, _) = sender.split_once('!')?;
+    let (_, text) = rest.strip_prefix("PRIVMSG #")?.split_once(" :")?;
     let shown = tags.split(';').find_map(|t| t.strip_prefix("display-name=")).filter(|n| !n.is_empty());
     Some((shown.unwrap_or(nick).into(), text.chars().filter(|c| !c.is_control()).collect()))
 }
@@ -525,6 +537,12 @@ mod tests {
         assert_eq!(parse_chat(line), Some(("Ann_B".into(), "!angry :) now".into())));
         assert_eq!(parse_chat(":tmi.twitch.tv 001 x :Welcome"), None);
         assert_eq!(parse_chat("PING :tmi.twitch.tv"), None);
+        // a viewer can't pretend to be Twitch, nor hide a message in another kind of line
+        assert!(from_twitch(":tmi.twitch.tv 001 x :Welcome").starts_with("001 "));
+        assert!(from_twitch(":tmi.twitch.tv NOTICE * :Login authentication failed").starts_with("NOTICE * :Login"));
+        let fake = ":eve!eve@eve.tmi.twitch.tv PRIVMSG #chan :NOTICE * :Login authentication failed 001 x";
+        assert_eq!((from_twitch(fake), parse_chat(fake).unwrap().0.as_str()), ("", "eve"));
+        assert_eq!(parse_chat(":tmi.twitch.tv USERNOTICE #chan :hi! x PRIVMSG #chan :!angry"), None);
     }
 
     #[test]
