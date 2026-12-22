@@ -466,6 +466,10 @@ pub struct Screens {
     pub schedule: Vec<Planned>,
     /// uploaded character that pulls the next screen down, "" = the built-in one
     pub character: String,
+    /// its width, the middle of it, and how far below the rail, in hundredths of the picture's width
+    pub character_size: f32,
+    pub character_x: f32,
+    pub character_y: f32,
     pub follow: String,
     pub sub: String,
     pub cheer: String,
@@ -491,6 +495,9 @@ impl Default for Screens {
             border_tall: SHAPES[0].into(),
             schedule: vec![],
             character: String::new(),
+            character_size: 21.0,
+            character_x: 50.0,
+            character_y: 0.0,
             follow: String::new(),
             sub: String::new(),
             cheer: String::new(),
@@ -753,6 +760,9 @@ impl Settings {
         color(&mut s.accent, "#f80af8");
         color(&mut s.glow, "#01c9fd");
         clamp(&mut s.transition, 0.5, 6.0);
+        clamp(&mut s.character_size, 5.0, 60.0);
+        clamp(&mut s.character_x, 0.0, 100.0);
+        clamp(&mut s.character_y, -40.0, 40.0);
         clamp(&mut s.border_size, 40.0, 78.0);
         one_of(&mut s.border_shape, &SHAPES);
         one_of(&mut s.border_tall, &SHAPES);

@@ -36,36 +36,17 @@ jobs:
         with: { name: onair-linux, path: onair_amd64.deb }
   windows:
     runs-on: windows-latest
-    env:
-      GST: C:\gstreamer\1.0\msvc_x86_64
-      VER: 1.28.9
-      SUM: ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076 # of that version
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Install GStreamer
-        shell: pwsh
-        run: |
-          $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:VER/msvc/gstreamer-1.0-msvc-x86_64-$env:VER.exe"
-          curl.exe -sSfLo gst.exe $url
-          if ((Get-FileHash gst.exe -Algorithm SHA256).Hash -ne $env:SUM) { throw "bad download" }
-          Start-Process .\gst.exe -Wait -ArgumentList "/VERYSILENT /NORESTART /ALLUSERS /TYPE=devel /DIR=$env:GST"
-          "$env:GST\bin" >> $env:GITHUB_PATH
-          "PKG_CONFIG_PATH=$env:GST\lib\pkgconfig" >> $env:GITHUB_ENV
-      - run: cargo test --release
-      - run: cargo build --release
-      - name: Make the folder to ship
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target\release\onair.exe, "$env:GST\bin\*.dll" dist
-          Copy-Item "$env:GST\lib\gstreamer-1.0" dist\gstreamer-1.0 -Recurse -Filter *.dll
-          if (Test-Path "$env:GST\lib\gio\modules") { Copy-Item "$env:GST\lib\gio\modules" dist\gio-modules -Recurse }
+      - run: powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: onair-windows, path: dist }
+        if: ${{ !cancelled() }} # the app is there even when a test fails
+        with: { name: onair-windows, path: Onair }
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: bash scripts/build-mac.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }} # the app is there even when a test fails
         with: { name: onair-macos, path: onair-macos.zip }

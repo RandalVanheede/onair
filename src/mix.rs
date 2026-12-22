@@ -26,6 +26,17 @@ pub fn black(w: usize, h: usize) -> Vec<u8> {
     f
 }
 
+/// Takes everything from this (even) row down from another frame.
+pub fn take_below(frame: &mut [u8], other: &[u8], w: usize, h: usize, row: usize) {
+    if other.len() != frame.len() || row > h {
+        return;
+    }
+    let y = w * h;
+    for (from, to) in [(w * row, y), (y + w * row / 4, y * 5 / 4), (y * 5 / 4 + w * row / 4, y * 3 / 2)] {
+        frame[from..to].copy_from_slice(&other[from..to]);
+    }
+}
+
 /// Converts the drawn area (even coordinates) and wipes it from the canvas for the next round.
 pub fn take_layer(map: &mut Pixmap, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> Layer {
     let stride = map.width() as usize * 4;

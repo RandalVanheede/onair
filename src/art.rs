@@ -100,6 +100,72 @@ pub fn arm(color: &str) -> String {
     format!(r##"<path d="M110 76q14 6 12 20" fill="none" stroke="{color}" stroke-width="8" stroke-linecap="round"/>"##)
 }
 
+/// The rail that pulls the next screen down: across the picture, with room for its glow above and its shadow below.
+/// Also where its lower edge is.
+pub fn rail(s: &Screens, tall: bool) -> (String, f32, f32) {
+    let (w, high, line, round) = if tall { (1080.0, 6.0, 0.5, 3.0) } else { (1920.0, 3.4, 0.3, 1.7) };
+    let u = w / 100.0;
+    let (top, total) = (3.0 * u, (high + 8.0) * u);
+    let bar = format!(r##"x="{}" width="{}" height="{}" rx="{}""##, -0.02 * w, 1.04 * w, high * u, round * u);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{total}"><defs><linearGradient id="r" x2="0" y2="1"><stop stop-color="{}"/><stop offset=".4" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient>
+<filter id="a" y="-100%" height="300%"><feGaussianBlur stdDeviation="{}"/></filter><filter id="b" y="-100%" height="300%"><feGaussianBlur stdDeviation="{}"/></filter></defs>
+<rect y="{}" {bar} fill="#000028" fill-opacity=".55" filter="url(#b)"/><rect y="{top}" {bar} fill="{glow}" fill-opacity=".45" filter="url(#a)"/><rect y="{top}" {bar} fill="{glow}"/><rect y="{}" {bar} fill="url(#r)"/></svg>"##,
+        mix(&s.ground, "#ffffff", 0.35),
+        s.ground,
+        mix(&s.ground, "#000000", 0.4),
+        0.5 * u,
+        1.2 * u,
+        top + 1.4 * u,
+        top + line * u,
+        glow = s.glow,
+    );
+    (svg, total, top + high * u)
+}
+
+/// The mascot that hangs from the rail by its hands, in a space of 140 by 150; needs `defs`. Its feet are pieces of their own.
+pub fn hanging(s: &Screens) -> String {
+    let (glow, accent) = (&s.glow, &s.accent);
+    format!(
+        r##"<path d="M34 100Q20 54 50 10M106 100Q120 54 90 10" fill="none" stroke="{glow}" stroke-width="8" stroke-linecap="round"/>
+<circle cx="50" cy="9" r="8" fill="{glow}" stroke="#fff" stroke-width="2"/><circle cx="90" cy="9" r="8" fill="{glow}" stroke="#fff" stroke-width="2"/>
+<g transform="translate(0 34)"><path d="{BODY}" fill="none" stroke="{glow}" stroke-width="14" opacity=".22"/><path d="{BODY}" fill="url(#bodyC)" stroke="{glow}" stroke-width="4"/>
+<path d="M40 86Q70 108 100 86" fill="none" stroke="#000" stroke-width="6" opacity=".18" stroke-linecap="round"/><ellipse cx="52" cy="38" rx="13" ry="7" fill="#fff" opacity=".55" transform="rotate(-28 52 38)"/>
+<circle cx="46" cy="74" r="6" fill="{accent}" opacity=".75"/><circle cx="94" cy="74" r="6" fill="{accent}" opacity=".75"/>
+<path d="M50 58l11 6-11 6M90 58l-11 6 11 6" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse cx="70" cy="81" rx="6" ry="7" fill="#fff"/><path d="M116 30q-5 8 0 11q5-3 0-11z" fill="{}"/></g>"##,
+        mix(glow, "#ffffff", 0.7)
+    )
+}
+
+/// One of its feet, which kicks around (`x`, 137).
+pub fn foot(s: &Screens, x: f32) -> String {
+    format!(r##"<ellipse cx="{x}" cy="144" rx="10" ry="7" fill="{}" stroke="#fff" stroke-width="1.5"/>"##, s.glow)
+}
+
+/// How far down the rail is, in hundredths of the width; `t` from 0 to 1. It drops in, is tugged twice, and is dragged down.
+/// What hangs from it reaches from `up` to `down`, and begins and ends out of sight.
+pub fn pulled(t: f32, high: f32, tall: bool, (up, down): (f32, f32)) -> f32 {
+    let k: f32 = if tall { 1.7 } else { 1.0 };
+    const IN: (f32, f32) = (0.42, 1.0);
+    const OUT: (f32, f32) = (0.0, 0.58);
+    const BOTH: (f32, f32) = (0.42, 0.58);
+    let steps = [(0.0, (-26.0 * k).min(-down), IN), (0.12, 0.0, OUT), (0.2, 9.0 * k, BOTH), (0.3, 4.0 * k, BOTH), (0.44, 21.0 * k, BOTH), (0.56, 17.0 * k, IN), (0.86, high, OUT), (1.0, high + (28.0 * k).max(-up), BOTH)];
+    let t = t.clamp(0.0, 1.0);
+    let i = steps.windows(2).position(|p| t <= p[1].0).unwrap_or(steps.len() - 2);
+    let ((t0, a, (x1, x2)), (t1, b, _)) = (steps[i], steps[i + 1]);
+    // CSS easing: a curve whose time runs along x
+    let x = (t - t0) / (t1 - t0);
+    let (mut low, mut top) = (0.0f32, 1.0f32);
+    for _ in 0..16 {
+        let v = (low + top) / 2.0;
+        let at = 3.0 * (1.0 - v) * (1.0 - v) * v * x1 + 3.0 * (1.0 - v) * v * v * x2 + v * v * v;
+        if at < x { low = v } else { top = v }
+    }
+    let v = (low + top) / 2.0;
+    a + (b - a) * (3.0 * (1.0 - v) * v * v + v * v * v)
+}
+
 /// What floats up from the mascot, two in turns: steam from the mug, or snores.
 pub fn rising(s: &Screens, screen: Screen) -> Option<[String; 2]> {
     let steam = |x: i32| format!(r##"<path d="M{x} 82q-4-6 0-12t0-12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" opacity=".8"/>"##);
@@ -483,6 +549,15 @@ pub fn drain(s: &Screens, w: f32, h: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rail_is_tugged_twice_and_then_goes_all_the_way() {
+        let at = |t| pulled(t, 56.25, false, (0.0, 0.0));
+        for (t, y) in [(0.0, -26.0), (0.12, 0.0), (0.2, 9.0), (0.3, 4.0), (0.44, 21.0), (0.56, 17.0), (0.86, 56.25), (1.0, 84.25)] {
+            assert!((at(t) - y).abs() < 0.05, "{t}: {} instead of {y}", at(t));
+        }
+        assert!((at(0.25) - 6.5).abs() < 0.05 && at(0.06) < -13.0, "eases in as CSS does");
+    }
 
     #[test]
     fn the_sign_holds_its_words_in_every_picture() {

@@ -2,7 +2,7 @@
 use crate::alerts::Alert;
 use crate::encoder::{self, Encoder, TALL, TIERS, Tier};
 use crate::mix::{self, Layer};
-use crate::overlay::{Overlay, Screen};
+use crate::overlay::{Overlay, Screen, World};
 use crate::settings::{Emote, INPUTS, Item, LINES, Mode, Scene, Settings, Source, Store};
 use crate::sound::{Shaper, Steady, loudness};
 use crate::sources::{self, Context, Spec};
@@ -57,11 +57,27 @@ struct Crop {
 /// What lies over the video.
 #[derive(Default)]
 struct Drawn {
-    /// a whole frame in place of the video
-    back: Option<Arc<Vec<u8>>>,
+    /// the picture it was made for
+    size: (usize, usize),
+    now: Backdrop,
+    /// during a transition: what is still there from this row down
+    leaving: Option<(Backdrop, usize)>,
+    layers: Vec<Layer>,
+}
+
+/// What lies under the overlay, in place of or around the video.
+#[derive(Default)]
+struct Backdrop {
+    /// a whole frame
+    still: Option<Arc<Vec<u8>>>,
     /// a hole in that for the video: x, y, width, height
     window: Option<(usize, usize, usize, usize)>,
-    layers: Vec<Layer>,
+}
+
+enum Frame {
+    /// the picture of a source as it is, which costs nothing
+    Shared(gst::Buffer),
+    Own(Vec<u8>),
 }
 
 impl Slot {
@@ -975,14 +991,15 @@ impl Engine {
     fn overlay_loop(self: &Arc<Self>) {
         struct Desk {
             map: Option<Pixmap>,
-            /// the last backdrop as a video frame, made once
-            kept: Option<(Arc<Pixmap>, usize, Arc<Vec<u8>>)>,
+            /// the last backdrops as video frames, made once
+            kept: Vec<(Arc<Pixmap>, usize, Arc<Vec<u8>>)>,
         }
-        let mut desks = [const { Desk { map: None, kept: None } }; 2];
+        let mut desks = [const { Desk { map: None, kept: vec![] } }; 2];
         loop {
             let tier = self.tier();
             // Overlays at half the rate look fine and cost half; 15 a second on slow computers
-            let fps = if tier.h >= 1080 { 30 } else { 15 };
+            // but a screen that is pulled down would stutter
+            let fps = if tier.h >= 1080 || self.overlay.moving(self.now()) { 30 } else { 15 };
             let start = Instant::now();
             if self.views().iter().any(|v| v.busy()) {
                 let s = self.store.get();
@@ -1011,13 +1028,20 @@ impl Engine {
                     desk.map = Pixmap::new(tier.w as u32, tier.h as u32);
                 }
                 let Some(m) = &mut desk.map else { continue };
-                let (back, areas) = self.overlay.draw(m, now, self.voice(&s));
-                if let Some(p) = back.as_ref().filter(|p| !desk.kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.0, p) && k.1 == tier.w)) {
-                    desk.kept = Some((p.clone(), tier.w, Arc::new(mix::still(p, tier.w, tier.h))));
-                }
-                let back = back.and(desk.kept.as_ref().map(|k| k.2.clone()));
+                let (behind, areas) = self.overlay.draw(m, now, self.voice(&s));
+                let old = std::mem::take(&mut desk.kept);
+                let mut backdrop = |world: World| Backdrop {
+                    still: world.back.map(|p| {
+                        let made = old.iter().find(|k| Arc::ptr_eq(&k.0, &p) && k.1 == tier.w).map(|k| k.2.clone());
+                        let still = made.unwrap_or_else(|| Arc::new(mix::still(&p, tier.w, tier.h)));
+                        desk.kept.push((p, tier.w, still.clone()));
+                        still
+                    }),
+                    window: world.window,
+                };
+                let (now_, leaving) = (backdrop(behind.now), behind.leaving.map(|(w, row)| (backdrop(w), row)));
                 let layers = areas.into_iter().map(|a| mix::take_layer(m, a)).collect();
-                *view.drawn.lock().unwrap() = Some(Arc::new(Drawn { back, window: self.overlay.window((tier.w, tier.h), now), layers }));
+                *view.drawn.lock().unwrap() = Some(Arc::new(Drawn { size: (tier.w, tier.h), now: now_, leaving, layers }));
             }
             std::thread::sleep(Duration::from_millis(1000 / fps).saturating_sub(start.elapsed()).max(Duration::from_millis(5)));
         }
@@ -1101,11 +1125,37 @@ impl Engine {
             return gst::Buffer::from_mut_slice(mix::black(w, h));
         }
         let drawn = drawn.unwrap_or_default();
-        let layer = &drawn.layers;
+        if drawn.leaving.is_some() && drawn.size != (w, h) {
+            // the quality just changed, and the rail is at a row of the old picture
+            return gst::Buffer::from_mut_slice(mix::black(w, h));
+        }
+        let frame = match (self.scenery(view, tier, &drawn.now), &drawn.leaving) {
+            (Frame::Shared(pic), None) if drawn.layers.is_empty() => return pic,
+            (frame, leaving) => {
+                let own = |f: Frame| match f {
+                    Frame::Own(v) => v,
+                    Frame::Shared(pic) => pic.map_readable().map_or_else(|_| mix::black(w, h), |m| m.to_vec()),
+                };
+                let mut frame = own(frame);
+                if let Some((old, row)) = leaving {
+                    mix::take_below(&mut frame, &own(self.scenery(view, tier, old)), w, h, *row);
+                }
+                for l in &drawn.layers {
+                    l.blend(&mut frame, w, h);
+                }
+                frame
+            }
+        };
+        gst::Buffer::from_mut_slice(frame)
+    }
+
+    /// The whole picture without the overlay.
+    fn scenery(&self, view: &View, tier: Tier, behind: &Backdrop) -> Frame {
+        let (w, h) = (tier.w, tier.h);
         // made for another size, a moment before the quality changed? then black is better than a glimpse of the game
-        let back = drawn.back.as_ref().map(|b| if b.len() == mix::frame_len(w, h) { b.to_vec() } else { mix::black(w, h) });
+        let back = behind.still.as_ref().map(|b| if b.len() == mix::frame_len(w, h) { b.to_vec() } else { mix::black(w, h) });
         let covered = back.is_some();
-        let mut parts = match drawn.window {
+        let mut parts = match behind.window {
             Some(hole) if covered && hole.0 + hole.2 <= w && hole.1 + hole.3 <= h => self.border_parts(view, hole),
             _ if covered => vec![],
             _ => self.parts(view),
@@ -1118,8 +1168,8 @@ impl Engine {
             Some(Part::Video { pic, from, size, crop: None, .. }) if !covered && *size == (w, h) && from == size => Some(pic.clone()),
             _ => None,
         };
-        if let (Some(pic), 1, true) = (&ground, parts.len(), layer.is_empty()) {
-            return pic.copy(); // shares the picture, copies nothing
+        if let (Some(pic), 1) = (&ground, parts.len()) {
+            return Frame::Shared(pic.copy()); // copies nothing
         }
         let mut frame = back.unwrap_or_else(|| match ground.as_ref().and_then(|m| m.map_readable().ok()) {
             Some(map) => map.to_vec(),
@@ -1143,10 +1193,7 @@ impl Engine {
                 Part::Drawn { layer, at } => layer.blend_at(&mut frame, w, h, at.0, at.1),
             }
         }
-        for l in layer.iter() {
-            l.blend(&mut frame, w, h);
-        }
-        gst::Buffer::from_mut_slice(frame)
+        Frame::Own(frame)
     }
 
     /// Starts streaming the wide or the vertical picture to a site, or recording it to a folder.

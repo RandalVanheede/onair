@@ -35,6 +35,14 @@ Needs `xcode-select --install` and Rust. Installs GStreamer (asks for your passw
 macOS asks for the microphone, camera and screen once. Restart the app after allowing the screen. A new build keeps
 the permissions, unless its signature changes (for example your first Apple certificate).
 
+## Build on Windows
+
+Not tried on a real PC yet. Needs Rust (https://rustup.rs; say yes when it offers the Visual Studio C++ build tools).
+Installs GStreamer (asks for permission), makes a folder `Onair` meant to run
+on other 64-bit Windows 10 or 11 PCs too:
+
+    powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+
 ## Trying it without devices or Twitch
 
 `ONAIR_FAKE=1` replaces every source with test pictures and tones. `ONAIR_RTMP=rtmp://...` streams somewhere else.

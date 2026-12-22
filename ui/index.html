@@ -269,6 +269,9 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
         <div class="field"><label for="sT">Seconds to switch</label><input id="sT" type="number" min="0.5" max="6" step="0.5" data-set="screens.transition"></div>
         <div class="field"><label for="sE">Ending soon timer (minutes, 0 = off)</label><input id="sE" type="number" min="0" max="120" data-set="screens.ending_minutes"></div></div>
         <h3>Character that pulls the next screen down</h3><div class="pads" id="character"></div>
+        <div id="ownCharacter" hidden><div class="field"><label for="chS">Its size</label><input id="chS" type="range" min="5" max="60" data-set="screens.character_size"></div>
+        <div class="field"><label for="chX">From left to right</label><input id="chX" type="range" min="0" max="100" data-set="screens.character_x"></div>
+        <div class="field"><label for="chY">Up or down from the rail</label><input id="chY" type="range" min="-40" max="40" data-set="screens.character_y"></div></div>
       </div>
     </div>
     <div>
@@ -1002,6 +1005,7 @@ function picture(what, label, file, cut) {
 function avatar() {
   const t = S.settings.tuber, cut = () => $("cutAvatar").checked;
   $("avatarPictures").replaceChildren(picture("idle", "Quiet (needed)", t.idle, cut), picture("talk", "Talking", t.talk, cut), picture("idle_blink", "Eyes closed", t.idle_blink, cut), picture("talk_blink", "Talking, eyes closed", t.talk_blink, cut));
+  $("ownCharacter").hidden = !S.settings.screens.character;
   $("character").replaceChildren(picture("character", S.settings.screens.character ? "Yours" : "Built-in", S.settings.screens.character, () => false));
 }
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];

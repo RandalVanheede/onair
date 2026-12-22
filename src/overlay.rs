@@ -5,7 +5,7 @@ use crate::art;
 use crate::settings::{Emote, Screens, Settings, Source, Store, Tuber};
 use crate::sprite::{Cache, Sprite};
 use resvg::tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8, Rect,
+    BlendMode, Color, FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8, Rect,
     Stroke, Transform,
 };
 use resvg::usvg;
@@ -74,6 +74,8 @@ struct State {
     screen: Screen,
     before: Screen,
     changed: f64,
+    /// when Ending came up, for its timer: it keeps running while the screen is pulled away
+    ending: f64,
     svgs: HashMap<String, Arc<Pixmap>>,
     /// the full screens and the border, wide and tall, by what made them
     stills: HashMap<(Screen, bool), (String, Arc<Pixmap>, art::Spots)>,
@@ -98,8 +100,26 @@ pub struct Overlay {
 /// Parts of the canvas that were drawn on: x0, y0, x1, y1 in canvas pixels.
 pub type Dirty = Vec<(u32, u32, u32, u32)>;
 
+/// What lies behind the canvas, in place of or around the video.
+#[derive(Default, Clone)]
+pub struct World {
+    /// covers the whole picture; None = the video as it is
+    pub back: Option<Arc<Pixmap>>,
+    /// a hole in it for the video, in pixels: x, y, width, height
+    pub window: Option<(usize, usize, usize, usize)>,
+}
+
+#[derive(Default)]
+pub struct Behind {
+    pub now: World,
+    /// during a transition: what is still there from this row down
+    pub leaving: Option<(World, usize)>,
+}
+
 struct Canvas<'a> {
     map: &'a mut Pixmap,
+    /// only these rows of pixels are drawn on: a screen that is partly pulled down ends at the rail
+    rows: (u32, u32),
     /// the space things are placed in, and its scale to pixels
     w: f32,
     h: f32,
@@ -111,18 +131,26 @@ struct Canvas<'a> {
 impl<'a> Canvas<'a> {
     fn new(map: &'a mut Pixmap) -> Self {
         let (w, h) = if map.height() > map.width() { (1080.0, 1920.0) } else { (1920.0, 1080.0) };
-        Self { k: map.width() as f32 / w, w, h, map, dirty: vec![] }
+        Self { k: map.width() as f32 / w, w, h, rows: (0, map.height()), map, dirty: vec![] }
     }
 
     fn tall(&self) -> bool {
         self.h > self.w
     }
 
+    fn part(&mut self) -> Option<PixmapMut<'_>> {
+        let ((from, to), w) = (self.rows, self.map.width());
+        let row = w as usize * 4;
+        PixmapMut::from_bytes(&mut self.map.data_mut()[from as usize * row..to as usize * row], w, to.checked_sub(from)?)
+    }
+
     /// Draws a picture whose own pixels are mapped by `t` into the canvas' space.
     fn picture(&mut self, pic: &Pixmap, t: Transform, opacity: f32) {
         let t = t.post_scale(self.k, self.k);
         let paint = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear };
-        self.map.draw_pixmap(0, 0, pic.as_ref(), &paint, t, None);
+        let up = -(self.rows.0 as f32);
+        let Some(mut part) = self.part() else { return };
+        part.draw_pixmap(0, 0, pic.as_ref(), &paint, t.post_translate(0.0, up), None);
         self.touch(Rect::from_xywh(0.0, 0.0, pic.width() as f32, pic.height() as f32).and_then(|r| r.transform(t)));
     }
 
@@ -131,18 +159,21 @@ impl<'a> Canvas<'a> {
         let mut paint = Paint { anti_alias: true, ..Paint::default() };
         paint.set_color(color);
         let mut pad = 2.0;
+        let moved = t.post_translate(0.0, -(self.rows.0 as f32));
+        let Some(mut part) = self.part() else { return };
         match stroke {
             Some(width) => {
                 pad += width;
-                self.map.stroke_path(path, &paint, &Stroke { width, ..Stroke::default() }, t, None)
+                part.stroke_path(path, &paint, &Stroke { width, ..Stroke::default() }, moved, None)
             }
-            None => self.map.fill_path(path, &paint, FillRule::Winding, t, None),
+            None => part.fill_path(path, &paint, FillRule::Winding, moved, None),
         }
         self.touch(path.bounds().transform(t).and_then(|r| r.outset(pad, pad)));
     }
 
     fn touch(&mut self, r: Option<Rect>) {
-        let Some(mut r) = r else { return };
+        let (from, to) = (self.rows.0 as f32, self.rows.1 as f32);
+        let Some(mut r) = r.filter(|r| r.top() < to && r.bottom() > from).and_then(|r| Rect::from_ltrb(r.left(), r.top().max(from), r.right(), r.bottom().min(to))) else { return };
         let area = |r: Rect| r.width() * r.height();
         let mut i = 0;
         while i < self.dirty.len() {
@@ -181,6 +212,7 @@ impl Overlay {
                 screen: Screen::None,
                 before: Screen::None,
                 changed: -100.0,
+                ending: 0.0,
                 svgs: HashMap::new(),
                 stills: HashMap::new(),
                 alert: None,
@@ -281,8 +313,8 @@ impl Overlay {
 
     /// `voice` is the microphone level, 0 to 100. The canvas must be empty. A canvas higher than it is wide gets the
     /// vertical look; to draw both, pass the same `now` twice.
-    /// Also returns the picture that belongs behind everything, in place of the video, while a full screen shows.
-    pub fn draw(&self, map: &mut Pixmap, now: f64, voice: f32) -> (Option<Arc<Pixmap>>, Dirty) {
+    /// Also returns what belongs behind everything, in place of the video.
+    pub fn draw(&self, map: &mut Pixmap, now: f64, voice: f32) -> (Behind, Dirty) {
         let settings = self.store.get();
         let mut state = self.state.lock().unwrap();
         let (cw, ch) = (map.width(), map.height());
@@ -291,18 +323,54 @@ impl Overlay {
         let own = &settings.vertical;
         let (avatar, pops, cards) = (shows(own.avatar), shows(own.emotes), shows(own.alerts));
         let (wanted, when) = *self.wanted.lock().unwrap();
-        if wanted != state.screen {
+        // one move at a time: the next one waits for the rail to be gone. But whoever hides again while the game is
+        // being uncovered must not wait: that move starts over, from the screen that was still there
+        let open = |s: Screen| matches!(s, Screen::None | Screen::Border);
+        let hurry = open(state.screen) && !open(wanted) && now < state.changed + settings.screens.transition as f64;
+        let free = if hurry { when } else { state.changed + settings.screens.transition as f64 };
+        if wanted != state.screen && now >= free {
             let begun = std::time::Instant::now();
             if wanted != Screen::None {
                 self.still(&mut state, &settings, wanted, &c);
             }
-            (state.before, state.screen) = (state.screen, wanted);
+            if !hurry {
+                state.before = state.screen;
+            }
+            state.screen = wanted;
             // the move starts when its picture is ready, so it never begins halfway
-            state.changed = when + begun.elapsed().as_secs_f64();
+            state.changed = when.max(free) + begun.elapsed().as_secs_f64();
         }
-        let still = self.screens(&mut c, &mut state, &settings, now);
-        if (still.is_none() || state.screen == Screen::Border) && avatar {
-            self.tuber(&mut c, &mut state, &settings.tuber, now, voice);
+        if state.screen != Screen::None && now < state.changed + settings.screens.transition as f64 {
+            // wide or tall, whichever comes second: made now, not when the rail gets there
+            let coming = state.screen;
+            self.still(&mut state, &settings, coming, &c);
+        }
+        if state.screen == Screen::Ending {
+            state.ending = state.changed;
+        }
+        // how far the rail is, and up to which row of pixels the new screen shows
+        let t = ((now - state.changed) as f32 / settings.screens.transition).max(0.0);
+        let vw = c.w / 100.0;
+        let rail = (t < 1.0).then(|| art::pulled(t, ch as f32 / c.k / vw, c.tall(), self.hangs(&settings.screens, c.tall())) * vw);
+        let seam = rail.map_or(ch, |y| ((y * c.k).round().max(0.0) as u32).min(ch) & !1);
+        let sides = [(state.screen, (0, seam)), (state.before, (seam, ch))].map(|(screen, rows)| (rows.0 < rows.1).then_some((screen, rows)));
+        let mut worlds = sides.iter().flatten().map(|(screen, rows)| {
+            c.rows = *rows;
+            (self.one_screen(&mut c, &mut state, &settings, *screen, now), rows.0 as usize)
+        }).collect::<Vec<_>>().into_iter();
+        let behind = Behind { now: worlds.next().unwrap_or_default().0, leaving: worlds.next() };
+        if avatar {
+            // it has no place on the full screens
+            let shown = sides.iter().flatten().filter(|(s, _)| open(*s)).map(|(_, rows)| *rows);
+            if let Some(rows) = shown.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
+                c.rows = rows;
+                self.tuber(&mut c, &mut state, &settings.tuber, now, voice);
+            }
+        }
+        c.rows = (0, ch);
+        if let Some(y) = rail {
+            let time = (now - state.changed) as f32;
+            self.pull(&mut c, &mut state, &settings.screens, y, time);
         }
         if pops {
             emotes(&mut c, &mut state, now);
@@ -316,7 +384,7 @@ impl Overlay {
             let r = (lo(d.left(), cw), lo(d.top(), ch), hi(d.right(), cw), hi(d.bottom(), ch));
             (r.2 > r.0 && r.3 > r.1).then_some(r)
         });
-        (still, dirty.collect())
+        (behind, dirty.collect())
     }
 
     fn svg(&self, state: &mut State, svg: String, w: f32, h: f32, k: f32) -> Option<Arc<Pixmap>> {
@@ -373,13 +441,14 @@ impl Overlay {
         Some(map)
     }
 
-    /// The window of the border in a picture of this size, once it stands still: its game goes there.
-    pub fn window(&self, (w, h): (usize, usize), now: f64) -> Option<(usize, usize, usize, usize)> {
-        let s = self.store.get();
-        let state = self.state.lock().unwrap();
-        if state.screen != Screen::Border || ((now - state.changed) as f32) < s.screens.transition {
-            return None;
-        }
+    /// Whether a screen is being pulled down, or is about to be.
+    pub fn moving(&self, now: f64) -> bool {
+        let (wanted, state) = (self.screen(), self.state.lock().unwrap());
+        wanted != state.screen || now < state.changed + self.store.get().screens.transition as f64
+    }
+
+    /// The window of the border in a picture of this size.
+    fn window(s: &Settings, (w, h): (usize, usize)) -> (usize, usize, usize, usize) {
         let tall = h > w;
         let (x, y, gw, gh) = art::window(&s.screens, s.border_shape(tall), tall);
         // each side on its own: 848x480 is not quite 16:9, and the artwork is stretched to it
@@ -387,7 +456,7 @@ impl Overlay {
         let low = |v: f32| v as usize & !1;
         let high = |v: f32, most: usize| (v.ceil() as usize).next_multiple_of(2).min(most);
         let (left, top) = (low(x * kx), low(y * ky));
-        Some((left, top, high((x + gw) * kx, w) - left, high((y + gh) * ky, h) - top))
+        (left, top, high((x + gw) * kx, w) - left, high((y + gh) * ky, h) - top)
     }
 
     /// A full screen without the parts that move, and where those go. Made once, until something about it changes.
@@ -399,6 +468,8 @@ impl Overlay {
         };
         let shape = if screen == Screen::Border { settings.border_shape(tall) } else { "" };
         let mut made_of = look.clone();
+        // the character hangs from the rail, not on a screen: moving a slider should not redraw them all
+        (made_of.character, made_of.character_size, made_of.character_x, made_of.character_y) = Default::default();
         if screen != Screen::Border {
             // only the border shows these, and a new follower should not redraw the rest
             [&mut made_of.follow, &mut made_of.sub, &mut made_of.cheer, &mut made_of.donation].into_iter().for_each(String::clear);
@@ -421,41 +492,51 @@ impl Overlay {
         Some((pic, at))
     }
 
-    /// Returns the backdrop when a screen covers the whole picture; it is not drawn on the canvas then.
-    fn screens(&self, c: &mut Canvas, state: &mut State, settings: &Settings, now: f64) -> Option<Arc<Pixmap>> {
-        let look = &settings.screens;
-        let t = (now - state.changed) as f32 / look.transition;
-        if t >= 1.0 {
-            let still = if state.screen == Screen::None { None } else { self.still(state, settings, state.screen, c) };
-            self.one_screen(c, state, settings, state.screen, 0.0, now, still.clone());
-            return still.map(|s| s.0);
+    /// How far the character reaches above and below the edge of the rail, in hundredths of the width.
+    fn hangs(&self, look: &Screens, tall: bool) -> (f32, f32) {
+        let top = if tall { -4.0 } else { -2.4 };
+        match self.own_character(look) {
+            Some(s) => (top + look.character_y, top + look.character_y + look.character_size * s.at(0.0).height() as f32 / s.at(0.0).width() as f32),
+            None => (top, 0.0), // the built-in one fits
         }
-        // The new screen comes down from above and pushes the old one out; the character rides on the seam
-        let own = (!look.character.is_empty()).then(|| self.cache.get(&self.store.media(&look.character))).flatten();
-        let size = 360.0;
-        let seam = -size / 2.0 + (c.h + size) * ease(t.max(0.0));
-        let (new, old) = (state.screen, state.before);
-        self.one_screen(c, state, settings, old, seam.max(0.0), now, None);
-        self.one_screen(c, state, settings, new, seam.min(c.h) - c.h, now, None);
-        let pic = match &own {
-            Some(sprite) => Some(sprite.at((now - state.changed) as f32).clone()),
-            None => self.svg(state, mascot(look), 300.0, 300.0, c.k).map(|p| (*p).clone()),
-        };
-        if let Some(pic) = pic {
-            let s = size / pic.width().max(pic.height()) as f32;
-            let sway = (t * TAU * 1.5).sin() * 6.0;
-            let at = Transform::from_translate(c.w / 2.0, seam)
-                .pre_rotate(sway)
-                .pre_scale(s, s)
-                .pre_translate(-(pic.width() as f32) / 2.0, -(pic.height() as f32) / 2.0);
-            c.picture(&pic, at, 1.0);
-        }
-        None
     }
 
-    /// `behind`: what lies behind the canvas already. Without it this draws the backdrop too.
-    #[allow(clippy::too_many_arguments)]
-    fn one_screen(&self, c: &mut Canvas, state: &mut State, settings: &Settings, screen: Screen, dy: f32, now: f64, behind: Option<(Arc<Pixmap>, art::Spots)>) {
+    fn own_character(&self, look: &Screens) -> Option<Arc<Sprite>> {
+        (!look.character.is_empty()).then(|| self.cache.get(&self.store.media(&look.character))).flatten()
+    }
+
+    /// The rail with its character, whose lower edge is at `y`. It covers the line between the two screens.
+    fn pull(&self, c: &mut Canvas, state: &mut State, look: &Screens, y: f32, time: f32) {
+        let (vw, tall) = (c.w / 100.0, c.tall());
+        let back = Transform::from_scale(1.0 / c.k, 1.0 / c.k);
+        let (svg, high, edge) = art::rail(look, tall);
+        if let Some(p) = self.svg(state, svg, c.w, high, c.k) {
+            c.picture(&p, back.post_translate(0.0, y - edge), 1.0);
+        }
+        let top = y - if tall { 4.0 } else { 2.4 } * vw;
+        if let Some(sprite) = self.own_character(look) {
+            let pic = sprite.at(time);
+            let wide = look.character_size * vw;
+            let s = wide / pic.width() as f32;
+            c.picture(pic, Transform::from_scale(s, s).post_translate(look.character_x * vw - wide / 2.0, top + look.character_y * vw), 1.0);
+            return;
+        }
+        // the built-in one, in its own 140 by 150
+        let wide = if tall { 36.0 } else { 21.0 } * vw;
+        let (scale, high) = (wide / 140.0, wide * 150.0 / 140.0);
+        let kick = (time * TAU / 0.56).cos() * -18.0;
+        let pieces = [(art::foot(look, 54.0), kick, 54.0), (art::foot(look, 86.0), (time * TAU / 0.56 + TAU / 4.0).cos() * -18.0, 86.0), (art::hanging(look), 0.0, 70.0)];
+        for (body, turn, x) in pieces {
+            let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{wide}' height='{high}'>{}<g transform='scale({scale})'>{body}</g></svg>", art::defs(look));
+            if let Some(p) = self.svg(state, svg, wide, high, c.k) {
+                let t = Transform::from_scale(1.0 / (c.k * scale), 1.0 / (c.k * scale)).post_concat(Transform::from_rotate_at(turn, x, 137.0)).post_scale(scale, scale);
+                c.picture(&p, t.post_translate((c.w - wide) / 2.0, top), 1.0);
+            }
+        }
+    }
+
+    /// Draws what moves on a screen, and returns what lies behind that.
+    fn one_screen(&self, c: &mut Canvas, state: &mut State, settings: &Settings, screen: Screen, now: f64) -> World {
         let look = &settings.screens;
         let back = |k: f32| Transform::from_scale(1.0 / k, 1.0 / k);
         if screen == Screen::None {
@@ -464,21 +545,15 @@ impl Overlay {
                     let h = bottom + 30.0; // its glow
                     let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{h}' font-family='sans-serif' font-weight='700'>{}{bar}</svg>", c.w, art::defs(look));
                     if let Some(p) = self.svg(state, svg, c.w, h, c.k) {
-                        c.picture(&p, back(c.k).post_translate(0.0, dy), 1.0);
+                        c.picture(&p, back(c.k), 1.0);
                     }
                 }
             }
-            return;
+            return World::default();
         }
-        let backdrop = behind.is_none();
-        let Some((p, at)) = behind.or_else(|| self.still(state, settings, screen, c)) else { return };
-        if backdrop {
-            // 848x480 is a little taller than 16:9; without the stretch the game shows below the screen
-            let tall = c.map.height() as f32 / c.k / p.height() as f32;
-            c.picture(&p, Transform::from_scale(1.0 / c.k, tall).post_translate(0.0, dy), 1.0);
-        }
+        let Some((p, at)) = self.still(state, settings, screen, c) else { return World::default() };
         if screen == Screen::Border {
-            return;
+            return World { back: Some(p), window: Some(Self::window(settings, (c.map.width() as usize, c.map.height() as usize))) };
         }
         // twinkling stars
         let star = star_path();
@@ -493,7 +568,7 @@ impl Overlay {
             let size = 14.0 + 16.0 * glow;
             let mut color = hex(if i % 2 == 0 { &look.accent } else { &look.glow });
             color.set_alpha(0.35 + 0.65 * glow);
-            c.path(&star, color, None, Transform::from_translate(x, y + dy).pre_rotate(glow * 25.0).pre_scale(size, size));
+            c.path(&star, color, None, Transform::from_translate(x, y).pre_rotate(glow * 25.0).pre_scale(size, size));
         }
         // the mascot, in its own 140 by 130
         let (px, py, wide) = at.pet;
@@ -503,7 +578,7 @@ impl Overlay {
             let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{wide}' height='{high}' font-family='sans-serif' font-weight='700'>{}<g transform='scale({scale})'>{body}</g></svg>", art::defs(look));
             if let Some(p) = self.svg(state, svg, wide, high, c.k) {
                 let t = Transform::from_scale(1.0 / (c.k * scale), 1.0 / (c.k * scale)).post_concat(moved).post_scale(scale, scale);
-                c.picture(&p, t.post_translate(px, py + bob + dy), opacity);
+                c.picture(&p, t.post_translate(px, py + bob), opacity);
             }
         };
         if screen == Screen::Ending {
@@ -516,11 +591,12 @@ impl Overlay {
             piece(c, body, Transform::from_translate(8.0 * t, -28.0 * t), (t / 0.3).min((1.0 - t) / 0.7));
         }
         if let Some((x, y, w, h)) = at.timer {
-            let left = 1.0 - ((now - state.changed) as f32 / (look.ending_minutes as f32 * 60.0)).clamp(0.0, 1.0);
+            let left = 1.0 - ((now - state.ending) as f32 / (look.ending_minutes as f32 * 60.0)).clamp(0.0, 1.0);
             if let Some(p) = self.svg(state, art::drain(look, w, h), w, h, c.k).filter(|_| left > 0.0) {
-                c.picture(&p, back(c.k).post_scale(left, 1.0).post_translate(x, y + dy), 1.0);
+                c.picture(&p, back(c.k).post_scale(left, 1.0).post_translate(x, y), 1.0);
             }
         }
+        World { back: Some(p), window: None }
     }
 
     fn text_width(&self, text: &str, size: f32) -> f32 {
@@ -1081,14 +1157,15 @@ mod tests {
             o.show_screen(s, 50.0);
             let mut map = Pixmap::new(w, h).unwrap();
             let (still, moving) = o.draw(&mut map, 60.0, 0.0);
-            let still = still.expect("a backdrop");
+            assert!(still.leaving.is_none());
+            let still = still.now.back.expect("a backdrop");
             assert!((still.width(), still.height()) == (w, h) && still.pixels().iter().all(|p| p.alpha() == 255), "{s:?} leaks the game");
             // only the stars and the character are drawn again and again
             let area: u32 = moving.iter().map(|d| (d.2 - d.0) * (d.3 - d.1)).sum();
             assert!(area > 0 && area < 960 * 540 / 5, "{s:?} redraws {area}");
             o.show_screen(Screen::None, 70.0);
             let (still, moving) = o.draw(&mut Pixmap::new(w, h).unwrap(), 80.0, 0.0);
-            assert!(still.is_none() && moving.is_empty());
+            assert!(still.now.back.is_none() && still.leaving.is_none() && moving.is_empty());
         }
     }
 
@@ -1126,23 +1203,102 @@ mod tests {
     fn going_from_screen_to_screen_never_shows_the_game() {
         for (w, h) in [(848, 480), (720, 1280), (432, 768)] {
             let (o, _) = overlay();
-            let draw = |now| {
-                let mut map = Pixmap::new(w, h).unwrap();
-                let (still, _) = o.draw(&mut map, now, 0.0);
-                (still.is_some(), map.pixels().iter().filter(|p| p.alpha() < 255).count())
-            };
+            let draw = |now| o.draw(&mut Pixmap::new(w, h).unwrap(), now, 0.0).0;
             o.show_screen(Screen::Starting, 10.0);
-            assert!(draw(60.0).0);
+            assert!(draw(60.0).now.back.is_some());
             o.show_screen(Screen::Brb, 100.0);
-            let mut moving = 0;
-            for i in 0..400 {
-                let (settled, holes) = draw(100.0 + i as f64 * 0.05);
-                if !settled {
-                    moving += 1;
-                    assert_eq!(holes, 0, "step {i}");
+            let mut seams = vec![];
+            for i in 0..100 {
+                let b = draw(100.0 + i as f64 * 0.05);
+                assert!(b.now.back.is_some(), "step {i}");
+                if let Some((old, seam)) = b.leaving {
+                    assert!(old.back.is_some() && seam % 2 == 0 && seam > 0 && seam < h as usize, "step {i}");
+                    seams.push(seam);
                 }
             }
-            assert!(moving > 3);
+            assert!(seams.len() > 20 && seams.windows(2).any(|s| s[1] < s[0]), "it slips back once: {seams:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_press_waits_for_the_first_move() {
+        let (o, _) = overlay();
+        let draw = |now| o.draw(&mut Pixmap::new(640, 360).unwrap(), now, 0.0);
+        o.show_screen(Screen::Starting, 10.0);
+        draw(10.0);
+        o.show_screen(Screen::None, 11.0);
+        draw(11.0);
+        assert!(o.state.lock().unwrap().screen == Screen::Starting && o.moving(11.0));
+        draw(15.0);
+        assert!(o.state.lock().unwrap().screen == Screen::None);
+        draw(30.0);
+        assert!(!o.moving(30.0) && draw(30.0).1.is_empty());
+    }
+
+    #[test]
+    fn hiding_again_does_not_wait_for_the_game_to_be_uncovered() {
+        for (w, h) in [(640, 360), (360, 640)] {
+            let (o, _) = overlay();
+            let draw = |now| o.draw(&mut Pixmap::new(w, h).unwrap(), now, 0.0).0;
+            for (back, to) in [(Screen::Brb, Screen::None), (Screen::Starting, Screen::Border)] {
+                let from = o.state.lock().unwrap().changed + 200.0;
+                o.show_screen(back, from);
+                draw(from);
+                draw(from + 50.0);
+                o.store.change(|s| s.screens.transition = 4.0).unwrap();
+                o.show_screen(to, from + 60.0);
+                draw(from + 60.0);
+                let b = draw(from + 62.5);
+                assert!(b.leaving.is_some() && (b.now.back.is_none() || b.now.window.is_some()), "the game is coming");
+                o.show_screen(back, from + 62.5);
+                for i in 0..200 {
+                    let b = draw(from + 62.5 + i as f64 * 0.05);
+                    let covers = |w: &World| w.back.is_some() && w.window.is_none();
+                    assert!(covers(&b.now) && b.leaving.is_none_or(|l| covers(&l.0)), "{to:?} step {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_avatar_stays_where_the_game_is() {
+        for (w, h) in [(640, 360), (360, 640)] {
+            let (o, _) = overlay();
+            // a colour nothing else has, still, and high enough to meet the rail
+            o.store.change(|s| (s.tuber.on, s.tuber.idle, s.tuber.size, s.tuber.motion, s.tuber.ring) = (true, "a.png".into(), 60.0, "none".into(), "none".into())).unwrap();
+            let red = |now: f64| {
+                let mut map = Pixmap::new(w, h).unwrap();
+                let b = o.draw(&mut map, now, 0.0).0;
+                let rows: Vec<usize> = map.pixels().iter().enumerate().filter(|(_, p)| (p.red(), p.green(), p.blue(), p.alpha()) == (255, 0, 0, 255)).map(|(n, _)| n / w as usize).collect();
+                (rows.len(), rows.first().copied(), b.leaving.map(|l| l.1))
+            };
+            let go = |s, at| {
+                o.show_screen(s, at);
+                (0..100).map(|i| red(at + i as f64 * 0.05)).collect::<Vec<_>>()
+            };
+            let all = red(1.0).0;
+            assert!(all > 1000);
+            let cover = go(Screen::Starting, 100.0);
+            assert!(cover.iter().all(|(n, top, seam)| *n == 0 || seam.is_none() || *top >= *seam), "only below the rail");
+            assert!(cover[0].0 > 0 && cover.last().unwrap().0 == 0);
+            assert!(go(Screen::Brb, 200.0).iter().all(|r| r.0 == 0), "never between two full screens");
+            let open = go(Screen::None, 300.0);
+            assert!(open[0].0 == 0 && open.last().unwrap().0 == all);
+            assert!(go(Screen::Border, 400.0).iter().filter(|r| r.0 == 0).count() < 40, "stays, but for the rail in front of it");
+            assert!(red(450.0).0 == all);
+        }
+    }
+
+    #[test]
+    fn a_big_character_comes_from_and_leaves_out_of_sight() {
+        let (o, _) = overlay();
+        for (size, y) in [(60.0, 40.0), (60.0, -40.0), (5.0, -40.0), (21.0, 0.0)] {
+            o.store.change(|s| (s.screens.character, s.screens.character_size, s.screens.character_y) = ("a.png".into(), size, y)).unwrap();
+            for (high, tall) in [(56.25, false), (177.8, true)] {
+                let (up, down) = o.hangs(&o.store.get().screens, tall);
+                let at = |t| art::pulled(t, high, tall, (up, down));
+                assert!(at(0.0) + down <= 0.0 && at(1.0) + up >= high, "{size} {y} {tall}");
+            }
         }
     }
 
@@ -1190,15 +1346,13 @@ mod tests {
     }
 
     #[test]
-    fn the_border_opens_its_window_after_the_transition() {
+    fn the_window_of_the_border_fits_every_picture() {
         let (o, _) = overlay();
         o.show_screen(Screen::Border, 10.0);
         for (w, h) in [(1280, 720), (848, 480), (720, 1280), (360, 640)] {
-            let still = |now| o.draw(&mut Pixmap::new(w, h).unwrap(), now, 0.0).0;
-            still(10.0);
-            assert!(o.window((w as usize, h as usize), 10.5).is_none(), "closed while it moves");
-            assert!(still(60.0).unwrap().pixels().iter().all(|p| p.alpha() == 255));
-            let (x, y, gw, gh) = o.window((w as usize, h as usize), 60.0).unwrap();
+            let world = o.draw(&mut Pixmap::new(w, h).unwrap(), 60.0, 0.0).0.now;
+            assert!(world.back.unwrap().pixels().iter().all(|p| p.alpha() == 255));
+            let (x, y, gw, gh) = world.window.unwrap();
             let art = art::window(&Screens::default(), "16:9", h > w).1 * h as f32 / if h > w { 1920.0 } else { 1080.0 };
             assert!((y as f32 - art).abs() <= 2.0, "{w}x{h}: {y} beside {art}");
             assert!([x, y, gw, gh].iter().all(|v| v % 2 == 0) && x + gw <= w as usize && y + gh <= h as usize && gw > 200);
