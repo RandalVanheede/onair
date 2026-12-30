@@ -236,7 +236,7 @@ pub struct Engine {
     /// the separate tracks; they belong to the recording and end with it
     tracks: Mutex<Weak<Vec<Track>>>,
     /// one start at a time, so a recording always gets its own tracks
-    starting: Mutex<()>,
+    pub starting: Mutex<()>,
     /// the scene viewers see, and since when another one is getting ready
     on_air: Mutex<(String, Option<(String, Instant)>)>,
     /// pictures and texts of the scenes by item: what was drawn, and the result
@@ -353,12 +353,7 @@ impl Engine {
         };
         // Measured first, so sources open once in the right size
         spawn("quality", |e| {
-            if let Some((encoder, tier)) = encoder::choose(&[]) {
-                *e.encoder.lock().unwrap() = Some(encoder);
-                e.wide.tier.store(tier, Relaxed);
-                e.tall.tier.store(tier.saturating_sub(2).min(TALL.len() - 1), Relaxed);
-            }
-            e.measured.store(true, Relaxed);
+            e.measure();
         })?;
         spawn("video", |e| e.video_loop(&e.wide))?;
         spawn("overlay", |e| e.overlay_loop())?;
@@ -1201,11 +1196,11 @@ impl Engine {
 
     /// Starts streaming the wide or the vertical picture to a site, or recording it to a folder.
     pub fn send(self: &Arc<Self>, tall: bool, mut target: Target) -> Result<(), String> {
+        let _one = self.starting.lock().unwrap();
         if !self.measured.load(Relaxed) {
             return Err("Still checking what this computer can do. Try again in a few seconds.".into());
         }
         let (e, me, s) = (self.clone(), self.clone(), self.store.get());
-        let _one = self.starting.lock().unwrap();
         if !self.sending() {
             self.overlay.keep_alerts(|_| false); // viewers must not see left-over tests or yesterday's follows
         }
@@ -1225,6 +1220,24 @@ impl Engine {
         Ok(())
     }
 
+    /// Tries the encoders, the chosen one first. Takes up to a few seconds; nothing can be sent until then.
+    pub fn measure(&self) {
+        let mut now = self.encoder.lock().unwrap(); // the last to get in has the newest choice
+        self.measured.store(false, Relaxed);
+        self.broken.lock().unwrap().clear();
+        if let Some((encoder, tier)) = encoder::choose(&[], &self.store.get().encoder) {
+            *now = Some(encoder);
+            self.wide.tier.store(tier, Relaxed);
+            self.tall.tier.store(tier.saturating_sub(2).min(TALL.len() - 1), Relaxed);
+        }
+        self.measured.store(true, Relaxed);
+    }
+
+    /// The encoder in use. Nothing while they are being tried.
+    pub fn encoder(&self) -> Option<&'static str> {
+        self.encoder.try_lock().ok().and_then(|e| e.map(|e| e.name))
+    }
+
     /// Moves on from an encoder that failed on a real picture. False when no other one works.
     fn next_encoder(&self, failed: Encoder) -> bool {
         let mut now = self.encoder.lock().unwrap();
@@ -1233,7 +1246,7 @@ impl Engine {
         }
         let mut broken = self.broken.lock().unwrap();
         broken.push(failed);
-        let Some((next, tier)) = encoder::choose(&broken) else {
+        let Some((next, tier)) = encoder::choose(&broken, &self.store.get().encoder) else {
             broken.clear(); // maybe just a bad moment: the next start may try them all again
             return false;
         };

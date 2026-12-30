@@ -62,6 +62,18 @@ on other 64-bit Windows 10 or 11 PCs too:
 | `src/server.rs` | the app's page and phone remote |
 | `ui/` | what the user sees |
 
+## Windows
+
+The picture always stays in sight. The controls have a window of their own, or sit beside the picture: **More, Controls in a
+window of their own**. With a vertical picture, both pictures show side by side. The title bar is drawn by the page
+(`ui/index.html`, `src/window.rs`); a Mac keeps its own three buttons.
+
+## Video encoder
+
+Chosen by trying them at the start: NVIDIA, AMD, Intel, then the processor. **More, Quality, Video made by** puts another one
+first; when that one doesn't work or is too slow, the app takes the next. Not while streaming or recording. Choosing between
+real graphics cards is not tried yet.
+
 ## Recording
 
 **Record** works with or without going live, and keeps going when the internet drops. Files are MKV, in `Onair` in your

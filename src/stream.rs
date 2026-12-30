@@ -466,7 +466,7 @@ mod tests {
     fn a_recording_is_playable_and_a_new_quality_gets_its_own_file() {
         gst::init().unwrap();
         let dir = std::env::temp_dir().join(format!("onair-{}", crate::settings::random_key()));
-        let (encoder, _) = choose(&[]).expect("an encoder");
+        let (encoder, _) = choose(&[], "").expect("an encoder");
         let s = Arc::new(Stream::new());
         let turn = Arc::new(AtomicUsize::new(3));
         let asked = turn.clone();
@@ -509,7 +509,7 @@ mod tests {
     fn a_failing_encoder_makes_way_for_another() {
         gst::init().unwrap();
         let dir = std::env::temp_dir().join(format!("onair-{}", crate::settings::random_key()));
-        let (encoder, _) = choose(&[]).expect("an encoder");
+        let (encoder, _) = choose(&[], "").expect("an encoder");
         let s = Arc::new(Stream::new());
         let told = Arc::new(AtomicUsize::new(0));
         let count = told.clone();

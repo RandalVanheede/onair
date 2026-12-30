@@ -14,7 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -41,6 +41,17 @@ pub struct App {
     /// how often the stream was ended, also while it was still starting
     ends: std::sync::atomic::AtomicU64,
     pub keys: Keys,
+    look: Mutex<Look>,
+}
+
+/// What the controls are on, so the window with the picture can show that too, like the boxes of a scene.
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Look {
+    /// goes up with every change, so a page can tell a new one from an answer that was late
+    #[serde(default)]
+    n: u64,
+    tab: String,
+    chosen: Option<String>,
 }
 
 /// Shortcuts, between the page where you choose them and the window that asks the system for them.
@@ -117,6 +128,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/state", get(state))
         .route("/choices", get(choices))
         .route("/settings", post(settings))
+        .route("/look", post(look))
         .route("/preview", get(preview))
         .route("/thumb", get(thumb))
         .route("/font", get(|| async { ([(header::CONTENT_TYPE, "font/woff2")], include_bytes!("../ui/bricolage.woff2").as_slice()) }))
@@ -167,6 +179,7 @@ impl App {
             game_before: Mutex::new(100.0),
             ends: Default::default(),
             keys: Keys::default(),
+            look: Mutex::default(),
         })
     }
 
@@ -198,6 +211,8 @@ async fn state(State(app): Shared) -> Json<Value> {
         "has_key": !s.stream_key.is_empty(),
         "keys_everywhere": *app.keys.everywhere.lock().unwrap(),
         "keys_problem": app.keys.problem.lock().unwrap().as_ref().filter(|p| p.0.elapsed() < Duration::from_secs(10)).map(|p| &p.1),
+        "encoder": e.encoder(),
+        "look": *app.look.lock().unwrap(),
         "tips": *app.tips.status.lock().unwrap(),
         "testing": app.testing.load(std::sync::atomic::Ordering::Relaxed),
         "built": env!("BUILT").parse::<u64>().unwrap_or(0),
@@ -224,9 +239,16 @@ async fn choices() -> Json<Value> {
         let cameras: Vec<Value> =
             sources::names("Video").into_iter().map(|n| json!({"card": sources::looks_like_card(&n), "name": n})).collect();
         json!({"screens": sources::choices(), "cameras": cameras, "mics": sources::names("Audio"),
-               "animations": crate::settings::ANIMATIONS, "motions": crate::settings::MOTIONS, "os": std::env::consts::OS})
+               "animations": crate::settings::ANIMATIONS, "motions": crate::settings::MOTIONS,
+               "encoders": crate::encoder::CHOICES.iter().filter(|(name, _)| crate::encoder::has(name)).collect::<Vec<_>>(), "os": std::env::consts::OS})
     });
     Json(v.await.unwrap_or_default())
+}
+
+async fn look(State(app): Shared, Json(new): Json<Look>) -> Json<u64> {
+    let mut look = app.look.lock().unwrap();
+    *look = Look { n: look.n + 1, ..new };
+    Json(look.n)
 }
 
 async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
@@ -250,6 +272,7 @@ async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
     if let Some(p) = patch.as_object_mut().filter(|_| moved) {
         p.entry("stream_key").or_insert("".into());
     }
+    let other_encoder = patch.get("encoder").is_some_and(|v| *v != json!(s.encoder));
     let v = &s.vertical;
     let moved = patch.pointer("/vertical/site").is_some_and(|x| *x != json!(v.site))
         || (!v.server.is_empty() && patch.pointer("/vertical/server").is_some_and(|x| x.as_str().map(str::trim) != Some(v.server.as_str())));
@@ -260,12 +283,29 @@ async fn settings(State(app): Shared, Json(mut patch): Json<Value>) -> Answer {
         return Err(Oops::from("That is not a Socket API token. It has only letters, digits, dots and dashes.".to_string()));
     }
     let token = patch.get("tip_token").is_some(); // the same one again means: try again
-    app.engine.store.patch(patch)?;
+    {
+        // nothing may start between looking and switching: trying encoders would disturb it
+        let _one = other_encoder.then(|| app.engine.starting.lock().unwrap());
+        if other_encoder && app.engine.sending() {
+            return Err(Oops::from("Stop your stream and recording first.".to_string()));
+        }
+        if other_encoder && !app.engine.measured.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Oops::from("Still checking what this computer can do. Try again in a few seconds.".to_string()));
+        }
+        app.engine.store.patch(patch)?;
+        if other_encoder {
+            app.engine.measured.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     // pictures that left the scenes are not coming back; one that is still used somewhere stays
     let now = app.engine.store.get();
     let used = serde_json::to_string(&*now).unwrap_or_default();
     for file in scene_files(&s).filter(|f| !used.contains(f.as_str())) {
         delete_media(&app, file);
+    }
+    if other_encoder {
+        let engine = app.engine.clone();
+        std::thread::spawn(move || engine.measure());
     }
     if token {
         app.tips.changed.notify_one();

@@ -38,7 +38,7 @@ pub const TALL: [Tier; 3] = [
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Encoder {
-    name: &'static str,
+    pub name: &'static str,
     preset: &'static str,
     pub hardware: bool,
     /// where this encoder sets the keyframe distance
@@ -61,6 +61,16 @@ const ENCODERS: &[Encoder] = &[
     Encoder { name: "openh264enc", preset: "", hardware: false, gop: "gop-size" },
     Encoder { name: "mfh264enc", preset: "", hardware: false, gop: "gop-size" },
     Encoder { name: "vtenc_h264", preset: "", hardware: false, gop: "max-keyframe-interval" },
+];
+
+/// What the user can choose between, with a name they know.
+pub const CHOICES: [(&str, &str); 6] = [
+    ("nvh264enc", "NVIDIA"),
+    ("amfh264enc", "AMD"),
+    ("qsvh264enc", "Intel"),
+    ("vah264enc", "Graphics chip (VA)"),
+    ("vtenc_h264_hw", "Apple"),
+    ("x264enc", "Processor"),
 ];
 
 pub fn has(element: &str) -> bool {
@@ -176,11 +186,13 @@ fn busy_picture(w: usize, h: usize, n: usize) -> Vec<u8> {
     f
 }
 
-/// The best encoder that works and is not in `broken`, and the index in TIERS it can keep up with. Takes up to a few seconds.
-pub fn choose(broken: &[Encoder]) -> Option<(Encoder, usize)> {
+/// The best encoder that works and is not in `broken`, starting with `wanted` ("" = no preference), and the index in TIERS it can keep up with. Takes up to a few seconds.
+pub fn choose(broken: &[Encoder], wanted: &str) -> Option<(Encoder, usize)> {
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
     let mut fallback = None;
-    for e in ENCODERS.iter().filter(|e| !broken.contains(e)) {
+    let mut order: Vec<&Encoder> = ENCODERS.iter().filter(|e| !broken.contains(e)).collect();
+    order.sort_by_key(|e| e.name != wanted); // stable: the others keep their order
+    for e in order {
         let Some(speed) = e.speed(TIERS[2], 45) else { continue };
         // The game, the capture and the mixing need the computer too
         let spare = if e.hardware { 1.5 } else { 3.0 };
@@ -205,4 +217,21 @@ pub fn choose(broken: &[Encoder]) -> Option<(Encoder, usize)> {
 /// A working AAC encoder, as pipeline text.
 pub fn aac() -> Option<&'static str> {
     ["fdkaacenc", "avenc_aac", "mfaacenc", "voaacenc", "faac"].into_iter().find(|e| has(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wanted_encoder_goes_first_and_a_missing_one_changes_nothing() {
+        gst::init().unwrap();
+        let usual = choose(&[], "").expect("an encoder").0;
+        assert_eq!(choose(&[], "not-here").unwrap().0, usual);
+        // the first that is present and manages 720p wins, so a wanted one that does must be the answer
+        for (name, _) in CHOICES.iter().filter(|(n, _)| has(n)) {
+            let works = ENCODERS.iter().any(|e| e.name == *name && e.speed(TIERS[2], 45).is_some_and(|s| s > TIERS[2].load() * 6.0));
+            assert!(!works || choose(&[], name).unwrap().0.name == *name, "{name}");
+        }
+    }
 }

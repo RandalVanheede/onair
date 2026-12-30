@@ -111,6 +111,11 @@ pub struct Settings {
     pub tip_token: String,
     /// a second picture, higher than it is wide
     pub vertical: Vertical,
+    /// the video encoder to try first, from `encoder::CHOICES`; "" = the app chooses
+    pub encoder: String,
+    /// the controls get a window of their own, instead of a panel beside the picture
+    pub controls_apart: bool,
+    pub controls_open: bool,
     pub remote_on: bool,
     pub remote_key: String,
     pub link_key: String,
@@ -165,6 +170,9 @@ impl Default for Settings {
             stream_key: String::new(),
             tip_token: String::new(),
             vertical: Vertical::default(),
+            encoder: String::new(),
+            controls_apart: true,
+            controls_open: true,
             remote_on: false,
             remote_key: random_key(),
             link_key: random_key(),
@@ -680,6 +688,9 @@ impl Settings {
         }
         let corners = ["bottom-left", "bottom-right", "top-left", "top-right"];
         one_of(&mut self.camera_corner, &corners);
+        if !crate::encoder::CHOICES.iter().any(|(name, _)| *name == self.encoder) {
+            self.encoder.clear();
+        }
         clamp(&mut self.camera_size, 10.0, 50.0);
         self.mixer.retain(|k, _| INPUTS.contains(&k.as_str()));
         for k in INPUTS {

@@ -18,7 +18,7 @@ dialog { width: min(360px, calc(100vw - 24px)); border: 1px solid #4d757a; borde
 /* sideways on a phone: the buttons on the left, the pads on the right */
 @media (orientation: landscape) and (max-height: 520px) { body { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 2fr) minmax(0, 3fr); } #top { grid-column: 1; max-height: none; align-content: start; } #pads, #empty { grid-area: 1 / 2 / 3 / 3; } }
 </style></head><body>
-<div id="bar"><p id="say" role="status"></p><button id="mute" hidden></button><button id="gear" aria-label="Size of the grid">⚙</button></div>
+<div id="bar"><p id="say" role="status"></p><button id="mute" hidden>Mute mic</button><button id="gear" aria-label="Size of the grid">⚙</button></div>
 <div id="top" role="group" aria-label="What viewers see"></div><div id="pads"></div><p id="empty" hidden>No emotes yet. Add some in Onair on your computer.</p>
 <dialog id="sheet" aria-labelledby="gridTitle"><h2 id="gridTitle">Emote buttons</h2>
   <div class="step"><span>Columns</span><button data-step="cols" data-by="-1" aria-label="Fewer columns">−</button><output id="cols"></output><button data-step="cols" data-by="1" aria-label="More columns">+</button></div>
@@ -72,7 +72,7 @@ async function load() {
     $("top").replaceChildren(...scenes, ...screens); grid();
   }
   for (const b of $("top").children) b.setAttribute("aria-pressed", b.isOn());
-  const mic = S.muted ? "Mic is off" : "Mute mic"; $("mute").hidden = false; $("mute").setAttribute("aria-pressed", S.muted); if ($("mute").textContent !== mic) $("mute").textContent = mic;
+  $("mute").hidden = false; $("mute").setAttribute("aria-pressed", S.muted);
   if (list !== pads) {
     pads = list;
     $("empty").hidden = S.emotes.length > 0; $("pads").hidden = !S.emotes.length;
