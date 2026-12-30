@@ -27,6 +27,8 @@ pub struct Running {
     pub pipeline: gst::Pipeline,
     /// pictures may stop coming when nothing on screen changes
     pub may_idle: bool,
+    /// held, not read: dropping it with the source stops or cleans up what belongs to it
+    #[cfg_attr(windows, allow(dead_code))]
     pub keep: Vec<Box<dyn Any + Send>>,
 }
 
@@ -273,8 +275,10 @@ pub fn start(spec: &Spec, status: &dyn Fn(&str), ctx: &Context, video: Samples, 
 
 pub struct Context {
     pub dir: std::path::PathBuf,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub rt: tokio::runtime::Handle,
     /// remembers what the user shared, so Linux doesn't ask again
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub remember: Box<dyn Fn(String) + Send + Sync>,
     /// the source is no longer wanted: stop waiting
     pub cancelled: Box<dyn Fn() -> bool + Send + Sync>,

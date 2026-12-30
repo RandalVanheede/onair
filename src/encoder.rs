@@ -188,12 +188,17 @@ fn busy_picture(w: usize, h: usize, n: usize) -> Vec<u8> {
 
 /// The best encoder that works and is not in `broken`, starting with `wanted` ("" = no preference), and the index in TIERS it can keep up with. Takes up to a few seconds.
 pub fn choose(broken: &[Encoder], wanted: &str) -> Option<(Encoder, usize)> {
+    choose_by(broken, wanted, |e| e.speed(TIERS[2], 45))
+}
+
+/// `speed` as in [`Encoder::speed`]; apart, because a real measurement differs from one moment to the next.
+fn choose_by(broken: &[Encoder], wanted: &str, speed: impl Fn(&Encoder) -> Option<f64>) -> Option<(Encoder, usize)> {
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
     let mut fallback = None;
     let mut order: Vec<&Encoder> = ENCODERS.iter().filter(|e| !broken.contains(e)).collect();
     order.sort_by_key(|e| e.name != wanted); // stable: the others keep their order
     for e in order {
-        let Some(speed) = e.speed(TIERS[2], 45) else { continue };
+        let Some(speed) = speed(e) else { continue };
         // The game, the capture and the mixing need the computer too
         let spare = if e.hardware { 1.5 } else { 3.0 };
         let fits = TIERS.iter().position(|t| t.load() * spare <= speed);
@@ -224,14 +229,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wanted_encoder_goes_first_and_a_missing_one_changes_nothing() {
+    fn some_encoder_works_here() {
         gst::init().unwrap();
-        let usual = choose(&[], "").expect("an encoder").0;
-        assert_eq!(choose(&[], "not-here").unwrap().0, usual);
-        // the first that is present and manages 720p wins, so a wanted one that does must be the answer
-        for (name, _) in CHOICES.iter().filter(|(n, _)| has(n)) {
-            let works = ENCODERS.iter().any(|e| e.name == *name && e.speed(TIERS[2], 45).is_some_and(|s| s > TIERS[2].load() * 6.0));
-            assert!(!works || choose(&[], name).unwrap().0.name == *name, "{name}");
+        assert!(choose(&[], "").is_some());
+    }
+
+    #[test]
+    fn the_wanted_encoder_goes_first_and_a_missing_one_changes_nothing() {
+        let fast = TIERS[2].load() * 6.0;
+        let all = |_: &Encoder| Some(fast);
+        let usual = choose_by(&[], "", all).unwrap().0;
+        assert_eq!(usual, ENCODERS[0]);
+        assert_eq!(choose_by(&[], "not-here", all).unwrap().0, usual);
+        for (name, _) in CHOICES {
+            assert_eq!(choose_by(&[], name, all).unwrap().0.name, name);
+            // wanted, but it doesn't work on this computer
+            let others = choose_by(&[], name, |e| (e.name != name).then_some(fast)).unwrap().0;
+            assert_ne!(others.name, name);
         }
+        assert_ne!(choose_by(&[usual], usual.name, all).unwrap().0, usual, "a broken one is passed over");
+    }
+
+    #[test]
+    fn a_slow_encoder_makes_way_for_a_faster_one() {
+        // the processor manages 720p with a lighter preset only
+        let speed = |light: f64| move |e: &Encoder| match (e.name, e.preset) {
+            ("x264enc", "veryfast") => Some(TIERS[2].load() * 2.0),
+            ("x264enc", "ultrafast") => Some(TIERS[2].load() * light),
+            _ => None,
+        };
+        let (e, tier) = choose_by(&[], "", speed(4.0)).unwrap();
+        assert_eq!((e.preset, tier), ("ultrafast", 2));
+        // neither does: the first of the equally good ones, at a lower quality
+        let (e, tier) = choose_by(&[], "", speed(2.0)).unwrap();
+        assert_eq!((e.preset, tier), ("veryfast", 3));
+        assert!(choose_by(&[], "", |_| None).is_none());
     }
 }
