@@ -59,9 +59,17 @@ pub fn mascot(s: &Screens, screen: Screen, blink: bool) -> String {
         Screen::Brb | Screen::Offline => (
             format!(r##"<path d="M50 64q6 5 12 0M78 64q6 5 12 0" {line} stroke-width="3.5"/><circle cx="70" cy="78" r="3" fill="#fff"/>"##),
             if off {
+                // between the two colours of the picture, so the nightcap stands out from the body
+                let cap = mix(accent, &s.ground, 0.5);
                 format!(
-                    r##"<path d="M34 40Q70 -2 106 34Q120 40 126 58Q112 44 98 42Z" fill="{accent}"/><path d="M50 22Q70 6 92 16" {line} stroke-width="3" opacity=".45"/>
-<path d="M32 40Q70 20 108 36" {line} stroke-width="8"/><circle cx="126" cy="60" r="8" fill="#fff"/><circle cx="123" cy="57" r="3" fill="{glow}" opacity=".5"/>"##
+                    r##"<radialGradient id="capG" cx=".38" cy=".3" r=".8"><stop stop-color="{light}"/><stop offset=".45" stop-color="{cap}"/><stop offset="1" stop-color="{dark}"/></radialGradient>
+<path d="M108 44C108 16 90 4 66 4C36 4 11 18 11 52L18 53C19 42 25 36 34 42Q70 24 108 44Z" fill="url(#capG)" stroke="{edge}" stroke-width="3" stroke-linejoin="round"/>
+<path d="M36 34Q36 22 46 14" {line} stroke-width="3" opacity=".3"/><ellipse cx="76" cy="14" rx="13" ry="4" fill="#fff" opacity=".4" transform="rotate(10 76 14)"/>
+<path d="M31 52C37 40 52 35 70 35C88 35 103 40 109 52" fill="none" stroke="#000" stroke-width="11" stroke-linecap="round" opacity=".2"/><path d="M30 48C36 36 52 31 70 31C88 31 104 36 110 48" {line} stroke-width="11"/>
+<circle cx="14" cy="57" r="9" fill="#fff"/><path d="M7 60Q12 66 20 61" fill="none" stroke="{cap}" stroke-width="2.5" stroke-linecap="round" opacity=".45"/>"##,
+                    light = mix(&cap, "#ffffff", 0.5),
+                    dark = mix(&cap, &s.night, 0.65),
+                    edge = mix(&cap, "#ffffff", 0.35),
                 )
             } else {
                 format!(
@@ -89,9 +97,10 @@ pub fn mascot(s: &Screens, screen: Screen, blink: bool) -> String {
 <path d="M30 76q-14 6-12 20" fill="none" stroke="{color}" stroke-width="8" stroke-linecap="round"/>{arm}
 <path d="{BODY}" fill="none" stroke="{color}" stroke-width="14" opacity=".22"/><path d="{BODY}" fill="url(#{body})" stroke="{color}" stroke-width="4"/>
 <path d="M40 86Q70 108 100 86" fill="none" stroke="#000" stroke-width="6" opacity=".18" stroke-linecap="round"/>
-<ellipse cx="52" cy="38" rx="13" ry="7" fill="#fff" opacity=".55" transform="rotate(-28 52 38)"/><circle cx="68" cy="30" r="3" fill="#fff" opacity=".75"/>
-<circle cx="46" cy="74" r="6" fill="{accent}" opacity=".75"/><circle cx="94" cy="74" r="6" fill="{accent}" opacity=".75"/>{face}{extra}"##,
+{shine}<circle cx="46" cy="74" r="6" fill="{accent}" opacity=".75"/><circle cx="94" cy="74" r="6" fill="{accent}" opacity=".75"/>{face}{extra}"##,
         arm = if wave { String::new() } else { arm(color) },
+        // under the nightcap there is none
+        shine = if off { "" } else { r##"<ellipse cx="52" cy="38" rx="13" ry="7" fill="#fff" opacity=".55" transform="rotate(-28 52 38)"/><circle cx="68" cy="30" r="3" fill="#fff" opacity=".75"/>"## },
     )
 }
 
@@ -172,7 +181,7 @@ pub fn rising(s: &Screens, screen: Screen) -> Option<[String; 2]> {
     let snore = |x: i32, y: i32| format!(r##"<text x="{x}" y="{y}" font-size="14" fill="{}">z</text>"##, s.glow);
     match screen {
         Screen::Brb => Some([steam(106) + &snore(100, 22), steam(114) + &snore(108, 14)]),
-        Screen::Offline => Some([snore(100, 22), snore(108, 14)]),
+        Screen::Offline => Some([snore(114, 22), snore(122, 14)]),
         _ => None,
     }
 }
