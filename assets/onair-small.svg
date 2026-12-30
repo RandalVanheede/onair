@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+<!-- The app icon below 48 pixels: only what is still visible there, on whole pixels at 16. -->
+<rect width="32" height="32" rx="7" fill="#0a2399"/>
+<path d="M16 5C23 5 27 11 27 18C27 25 22 28 16 28C10 28 5 25 5 18C5 11 9 5 16 5Z" fill="#0c9cf2"/>
+<path d="M5 16C5 1.500 27 1.500 27 16" fill="none" stroke="#fff" stroke-width="2.400"/>
+<rect x="2" y="14" width="6" height="10" rx="2" fill="#f80af8"/><rect x="24" y="14" width="6" height="10" rx="2" fill="#f80af8"/>
+<rect x="10" y="14" width="4" height="6" rx="1.500" fill="#fff"/><rect x="18" y="14" width="4" height="6" rx="1.500" fill="#fff"/>
+</svg>

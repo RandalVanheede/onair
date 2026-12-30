@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<!-- The app icon from 48 pixels up: the mascot of src/art.rs in the standard colours. Smaller sizes: onair-small.svg.
+     Windows uses onair.ico, which is made from these two; change it along with them. -->
+<defs>
+<linearGradient id="g" x2="0" y2="1"><stop stop-color="#2f5bea"/><stop offset=".45" stop-color="#002ec1"/><stop offset="1" stop-color="#170736"/></linearGradient>
+<radialGradient id="b" cx=".38" cy=".3" r=".85"><stop stop-color="#80e4fe"/><stop offset=".5" stop-color="#0a80e6"/><stop offset="1" stop-color="#0b2f9c"/></radialGradient>
+<radialGradient id="h"><stop stop-color="#01c9fd" stop-opacity=".6"/><stop offset="1" stop-color="#01c9fd" stop-opacity="0"/></radialGradient>
+</defs>
+<rect x="8" y="8" width="240" height="240" rx="54" fill="url(#g)"/>
+<circle cx="128" cy="132" r="116" fill="url(#h)"/>
+<g transform="translate(-8.5 7) scale(1.95)">
+<path d="M70 18C96 18 112 40 112 66C112 92 94 104 70 104C46 104 28 92 28 66C28 40 44 18 70 18Z" fill="url(#b)" stroke="#01c9fd" stroke-width="4"/>
+<ellipse cx="54" cy="37" rx="12" ry="6" fill="#fff" opacity=".55" transform="rotate(-28 54 37)"/>
+<circle cx="45" cy="77" r="6" fill="#f80af8" opacity=".75"/><circle cx="95" cy="77" r="6" fill="#f80af8" opacity=".75"/>
+<ellipse cx="56" cy="62" rx="6" ry="8.5" fill="#fff"/><ellipse cx="84" cy="62" rx="6" ry="8.5" fill="#fff"/>
+<path d="M62 78q8 8 16 0" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+<path d="M29 58C29 2 111 2 111 58" fill="none" stroke="#fff" stroke-width="6.5"/>
+<rect x="18" y="48" width="19" height="31" rx="8" fill="#f80af8" stroke="#fff" stroke-width="3"/><rect x="103" y="48" width="19" height="31" rx="8" fill="#f80af8" stroke="#fff" stroke-width="3"/>
+</g>
+</svg>

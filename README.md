@@ -65,6 +65,7 @@ publisher: **More info, Run anyway**.
 | `src/twitch.rs`, `src/tips.rs` | Twitch, tips from Streamlabs |
 | `src/server.rs` | the app's page and phone remote |
 | `ui/` | what the user sees |
+| `assets/` | the app icon; Windows uses `onair.ico`, made from the two drawings |
 
 ## Windows
 

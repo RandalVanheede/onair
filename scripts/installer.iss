@@ -22,6 +22,7 @@ RestartApplications=no
 SourceDir=..
 OutputDir=.
 OutputBaseFilename=Onair-setup
+SetupIconFile=assets\onair.ico
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 WizardStyle=modern

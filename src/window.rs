@@ -34,6 +34,13 @@ impl Pane {
             // keeps the system's three round buttons, over our own bar
             window.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
         };
+        #[cfg(windows)]
+        let window = {
+            use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
+            // the one build.rs puts into the program
+            let icon = || tao::window::Icon::from_resource(1, None).ok();
+            window.with_window_icon(icon()).with_taskbar_icon(icon())
+        };
         let window = window.build(target).map_err(|e| e.to_string())?;
         let (id, proxy) = (window.id(), proxy.clone());
         let page = fill(WebViewBuilder::new().with_background_color((23, 52, 58, 255)).with_ipc_handler(move |m| {
