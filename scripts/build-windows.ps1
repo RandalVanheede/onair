@@ -6,6 +6,8 @@ Set-Location "$PSScriptRoot\.."
 $ver = "1.28.9"
 # checksum of that version: a new version needs a new one (the .sha256sum next to the download)
 $sum = "ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076"
+$innoVer = "6.7.3"
+$innoSum = "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
 $gst = "C:\gstreamer\1.0\msvc_x86_64"
 
 function Run($what) { & $what @args; if ($LASTEXITCODE) { throw "$what failed" } }
@@ -38,6 +40,23 @@ Copy-Item "$gst\lib\gstreamer-1.0" Onair\gstreamer-1.0 -Recurse -Filter *.dll
 Copy-Item "$env:SystemRoot\System32\vcruntime140.dll", "$env:SystemRoot\System32\vcruntime140_1.dll", "$env:SystemRoot\System32\msvcp140.dll" Onair
 if (Test-Path "$gst\lib\gio\modules") { Copy-Item "$gst\lib\gio\modules" Onair\gio-modules -Recurse }
 Write-Host "Done: $PWD\Onair\onair.exe (keep the folder together)"
+
+# the same folder as one file that installs it
+$iscc = "${env:ProgramFiles(x86)}", $env:ProgramFiles, "$env:LOCALAPPDATA\Programs" |
+  ForEach-Object { "$_\Inno Setup 6\ISCC.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) {
+  $exe = Join-Path ([IO.Path]::GetTempPath()) "innosetup-$innoVer.exe"
+  Write-Host "Downloading Inno Setup, which makes the installer"
+  Run curl.exe -fL -o $exe "https://github.com/jrsoftware/issrc/releases/download/is-$($innoVer -replace '\.', '_')/innosetup-$innoVer.exe"
+  if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $innoSum) { throw "bad download: $exe" }
+  Start-Process $exe -Wait -ArgumentList "/VERYSILENT /NORESTART /CURRENTUSER"
+  $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+  if (-not (Test-Path $iscc)) { throw "Inno Setup did not install in $iscc" }
+  Remove-Item $exe
+}
+$appVer = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+Run $iscc /Qp "/DVersion=$appVer" scripts\installer.iss
+Write-Host "Done: $PWD\Onair-setup.exe (this one file is all other people need)"
 
 # last, so a failing test still leaves you an app to try
 Run cargo test --release

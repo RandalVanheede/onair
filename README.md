@@ -38,10 +38,14 @@ the permissions, unless its signature changes (for example your first Apple cert
 ## Build on Windows
 
 Not tried on a real PC yet. Needs Rust (https://rustup.rs; say yes when it offers the Visual Studio C++ build tools).
-Installs GStreamer (asks for permission), makes a folder `Onair` meant to run
-on other 64-bit Windows 10 or 11 PCs too:
+Installs GStreamer (asks for permission) and Inno Setup, makes a folder `Onair` and an installer, `Onair-setup.exe`:
 
     powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+
+`Onair-setup.exe` is the one file to give to other people (64-bit Windows 10 or 11). It installs for one user, without an
+administrator, puts Onair in the Start menu, and adds Microsoft WebView2 when the PC lacks it. A newer one installs over the
+old one. Uninstalling keeps the settings in `%APPDATA%\Onair`. It is not signed, so Windows can warn about an unknown
+publisher: **More info, Run anyway**.
 
 ## Trying it without devices or Twitch
 

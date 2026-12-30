@@ -41,7 +41,7 @@ jobs:
       - run: powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }} # the app is there even when a test fails
-        with: { name: onair-windows, path: Onair }
+        with: { name: onair-windows, path: Onair-setup.exe }
   macos:
     runs-on: macos-latest
     steps:
