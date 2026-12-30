@@ -34,6 +34,8 @@ if (Test-Path Onair) { Remove-Item Onair -Recurse -Force }
 New-Item -ItemType Directory Onair | Out-Null
 Copy-Item target\release\onair.exe, "$gst\bin\*.dll" Onair
 Copy-Item "$gst\lib\gstreamer-1.0" Onair\gstreamer-1.0 -Recurse -Filter *.dll
+# the Visual C++ runtime: a fresh PC does not have it
+Copy-Item "$env:SystemRoot\System32\vcruntime140.dll", "$env:SystemRoot\System32\vcruntime140_1.dll", "$env:SystemRoot\System32\msvcp140.dll" Onair
 if (Test-Path "$gst\lib\gio\modules") { Copy-Item "$gst\lib\gio\modules" Onair\gio-modules -Recurse }
 Write-Host "Done: $PWD\Onair\onair.exe (keep the folder together)"
 

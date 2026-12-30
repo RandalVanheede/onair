@@ -176,11 +176,11 @@ fn busy_picture(w: usize, h: usize, n: usize) -> Vec<u8> {
     f
 }
 
-/// The best encoder that works, and the index in TIERS it can keep up with. Takes up to a few seconds.
-pub fn choose() -> Option<(Encoder, usize)> {
+/// The best encoder that works and is not in `broken`, and the index in TIERS it can keep up with. Takes up to a few seconds.
+pub fn choose(broken: &[Encoder]) -> Option<(Encoder, usize)> {
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
     let mut fallback = None;
-    for e in ENCODERS {
+    for e in ENCODERS.iter().filter(|e| !broken.contains(e)) {
         let Some(speed) = e.speed(TIERS[2], 45) else { continue };
         // The game, the capture and the mixing need the computer too
         let spare = if e.hardware { 1.5 } else { 3.0 };

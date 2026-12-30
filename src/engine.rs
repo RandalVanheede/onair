@@ -245,6 +245,8 @@ pub struct Engine {
     /// when a quality last went down, of either picture
     lowered: Mutex<Instant>,
     encoder: Mutex<Option<Encoder>>,
+    /// passed the test at the start, then failed on a real stream or recording
+    broken: Mutex<Vec<Encoder>>,
     pub measured: AtomicBool,
     pub muted: AtomicBool,
     black_since: Mutex<Option<Instant>>,
@@ -311,6 +313,7 @@ impl Engine {
             tall_started: std::sync::Once::new(),
             lowered: Mutex::new(Instant::now()),
             encoder: Mutex::new(None),
+            broken: Mutex::default(),
             measured: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             black_since: Mutex::new(None),
@@ -350,7 +353,7 @@ impl Engine {
         };
         // Measured first, so sources open once in the right size
         spawn("quality", |e| {
-            if let Some((encoder, tier)) = encoder::choose() {
+            if let Some((encoder, tier)) = encoder::choose(&[]) {
                 *e.encoder.lock().unwrap() = Some(encoder);
                 e.wide.tier.store(tier, Relaxed);
                 e.tall.tier.store(tier.saturating_sub(2).min(TALL.len() - 1), Relaxed);
@@ -1201,7 +1204,7 @@ impl Engine {
         if !self.measured.load(Relaxed) {
             return Err("Still checking what this computer can do. Try again in a few seconds.".into());
         }
-        let (e, s) = (self.clone(), self.store.get());
+        let (e, me, s) = (self.clone(), self.clone(), self.store.get());
         let _one = self.starting.lock().unwrap();
         if !self.sending() {
             self.overlay.keep_alerts(|_| false); // viewers must not see left-over tests or yesterday's follows
@@ -1218,8 +1221,32 @@ impl Engine {
         to.start(target, move || {
             let _until_the_end = &tracks;
             e.encoder.lock().unwrap().map(|enc| (enc, e.views()[usize::from(tall)].tier()))
-        });
+        }, move |failed| me.next_encoder(failed));
         Ok(())
+    }
+
+    /// Moves on from an encoder that failed on a real picture. False when no other one works.
+    fn next_encoder(&self, failed: Encoder) -> bool {
+        let mut now = self.encoder.lock().unwrap();
+        if *now != Some(failed) {
+            return true; // the other output already did
+        }
+        let mut broken = self.broken.lock().unwrap();
+        broken.push(failed);
+        let Some((next, tier)) = encoder::choose(&broken) else {
+            broken.clear(); // maybe just a bad moment: the next start may try them all again
+            return false;
+        };
+        *now = Some(next);
+        drop(now);
+        for (view, tier) in [(&self.wide, tier), (&self.tall, tier.saturating_sub(2).min(TALL.len() - 1))] {
+            // never up: it may have been lowered because the computer can't keep up
+            if view.tier.fetch_max(tier, Relaxed) < tier {
+                view.stream.restart();
+                view.record.restart();
+            }
+        }
+        true
     }
 
     pub fn fire(self: &Arc<Self>, emote: &Emote) -> Result<(), String> {

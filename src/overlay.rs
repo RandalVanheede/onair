@@ -338,7 +338,7 @@ impl Overlay {
             }
             state.screen = wanted;
             // the move starts when its picture is ready, so it never begins halfway
-            state.changed = when.max(free) + begun.elapsed().as_secs_f64();
+            state.changed = when.max(free) + took(begun);
         }
         if state.screen != Screen::None && now < state.changed + settings.screens.transition as f64 {
             // wide or tall, whichever comes second: made now, not when the rail gets there
@@ -485,7 +485,7 @@ impl Overlay {
         let begun = std::time::Instant::now();
         let pic = self.render(&svg, c.w, c.h, c.k)?;
         // the second picture, wide or tall, is made in the first step of the move: that should not eat the move
-        state.changed += begun.elapsed().as_secs_f64();
+        state.changed += took(begun);
         let needed = [screen, state.screen, state.before];
         state.stills.retain(|k, _| needed.contains(&k.0)); // they are big
         state.stills.insert((screen, tall), (key, pic.clone(), at));
@@ -782,6 +782,11 @@ impl Overlay {
             c.path(&star, color, None, Transform::from_translate(x + s.x * size, c.h + s.y * size).pre_rotate(p * 90.0).pre_scale(scale, scale));
         }
     }
+}
+
+/// Seconds since then. The tests make up their own time, which a slow computer must not add to.
+fn took(begun: std::time::Instant) -> f64 {
+    if cfg!(test) { 0.0 } else { begun.elapsed().as_secs_f64() }
 }
 
 /// Runs when a screen is first shown, so starting up stays quick on old computers.
