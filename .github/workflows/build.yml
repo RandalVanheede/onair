@@ -21,12 +21,13 @@ jobs:
       - run: cargo build --release
       - name: Make the .deb
         run: |
-          p=pkg; mkdir -p $p/DEBIAN $p/usr/bin $p/usr/share/applications
+          p=pkg; mkdir -p $p/DEBIAN $p/usr/bin $p/usr/share/applications $p/usr/share/doc/onair
           cp target/release/onair $p/usr/bin/
+          cp LICENSE ui/*-OFL.txt $p/usr/share/doc/onair/
           printf '[Desktop Entry]\nType=Application\nName=Onair\nExec=onair\nCategories=AudioVideo;\n' > $p/usr/share/applications/onair.desktop
           cat > $p/DEBIAN/control <<EOF
           Package: onair
-          Version: 0.1.0
+          Version: $(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           Architecture: amd64
           Maintainer: Onair <noreply@example.com>
           Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libxdo3, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-libav, gstreamer1.0-pipewire, gstreamer1.0-pulseaudio

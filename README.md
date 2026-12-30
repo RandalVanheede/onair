@@ -161,4 +161,10 @@ own track, after the whole mix on track 1. What is muted, or silent during a str
 - Recording a screen or window on macOS needs 12.3 or newer.
 - Computer sound on macOS needs 14.6 or newer.
 - The app records everything the computer plays, including Discord.
-- Shipping the x264 encoder means the app must be released under a GPL-compatible licence. None is chosen yet.
+
+## Licence
+
+GPL-3.0, see `LICENSE`. The Windows installer also holds GStreamer 1.28.9 with its plugins, among them x264 and FFmpeg, each under
+its own licence; their source is at https://gstreamer.freedesktop.org/src/ and https://gitlab.freedesktop.org/gstreamer/cerbero.
+The Fraunhofer AAC encoder is left out, because its licence does not go together with the GPL. The fonts have the Open Font
+License, see `ui/`.

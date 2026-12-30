@@ -36,6 +36,10 @@ if (Test-Path Onair) { Remove-Item Onair -Recurse -Force }
 New-Item -ItemType Directory Onair | Out-Null
 Copy-Item target\release\onair.exe, "$gst\bin\*.dll" Onair
 Copy-Item "$gst\lib\gstreamer-1.0" Onair\gstreamer-1.0 -Recurse -Filter *.dll
+# the Fraunhofer AAC encoder may not be given away together with GPL parts like x264; the app does not use it
+Get-ChildItem Onair -Recurse -Filter *fdk*aac*.dll | ForEach-Object { Write-Host "Left out: $($_.Name)"; Remove-Item $_.FullName }
+Copy-Item LICENSE Onair\LICENSE.txt
+Copy-Item ui\*-OFL.txt Onair
 # the Visual C++ runtime: a fresh PC does not have it
 Copy-Item "$env:SystemRoot\System32\vcruntime140.dll", "$env:SystemRoot\System32\vcruntime140_1.dll", "$env:SystemRoot\System32\msvcp140.dll" Onair
 if (Test-Path "$gst\lib\gio\modules") { Copy-Item "$gst\lib\gio\modules" Onair\gio-modules -Recurse }

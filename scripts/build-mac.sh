@@ -33,6 +33,8 @@ app=Onair.app/Contents
 rm -rf Onair.app
 mkdir -p $app/MacOS
 cp target/release/onair $app/MacOS/
+mkdir -p $app/Resources
+cp LICENSE ui/*-OFL.txt $app/Resources/
 cat > $app/Info.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

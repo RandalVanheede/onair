@@ -219,9 +219,9 @@ fn choose_by(broken: &[Encoder], wanted: &str, speed: impl Fn(&Encoder) -> Optio
     fallback
 }
 
-/// A working AAC encoder, as pipeline text.
+/// A working AAC encoder, as pipeline text. Not fdkaacenc: its licence does not go together with the GPL.
 pub fn aac() -> Option<&'static str> {
-    ["fdkaacenc", "avenc_aac", "mfaacenc", "voaacenc", "faac"].into_iter().find(|e| has(e))
+    ["avenc_aac", "mfaacenc", "voaacenc", "faac"].into_iter().find(|e| has(e))
 }
 
 #[cfg(test)]
