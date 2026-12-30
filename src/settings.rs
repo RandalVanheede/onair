@@ -116,6 +116,8 @@ pub struct Settings {
     /// the controls get a window of their own, instead of a panel beside the picture
     pub controls_apart: bool,
     pub controls_open: bool,
+    /// seen or skipped, so it does not start by itself again
+    pub tour_done: bool,
     pub remote_on: bool,
     pub remote_key: String,
     pub link_key: String,
@@ -173,6 +175,7 @@ impl Default for Settings {
             encoder: String::new(),
             controls_apart: true,
             controls_open: true,
+            tour_done: false,
             remote_on: false,
             remote_key: random_key(),
             link_key: random_key(),

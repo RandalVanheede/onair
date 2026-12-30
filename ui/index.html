@@ -122,6 +122,12 @@ textarea { font: inherit; color: inherit; background: var(--well); border: 1px s
 .keyrow { display: flex; align-items: center; gap: 10px; min-height: 52px; border-top: 1px solid var(--line); } .keyrow:first-of-type { border-top: 0; } .keyrow { flex-wrap: wrap; padding: 4px 0; } .keyrow > span { flex: 1; min-width: 130px; overflow-wrap: anywhere; } .keyrow small { display: block; }
 .combo { display: flex; gap: 5px; align-items: center; background: none; border: 2px solid var(--line); min-height: 44px; padding: 4px 12px; } .combo[aria-pressed=true] { background: var(--go); color: var(--on-go); }
 kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min-width: 30px; text-align: center; padding: 7px 9px; border-radius: 7px; background: #fff; color: #1b2a52; box-shadow: 0 3px 0 #0005; }
+/* the tour: a hole in the dark around what the card tells about */
+#spot { position: fixed; z-index: 10; border-radius: 10px; outline: 3px solid var(--go); box-shadow: 0 0 0 200vmax #000a; pointer-events: none; }
+#tour { position: fixed; z-index: 11; width: min(400px, calc(100vw - 24px)); padding: 18px; border-radius: 10px; background: #fff6d6; color: #2a2100; box-shadow: 0 6px 24px #0008; }
+#tour h2 { margin-bottom: 6px; } #tour button, #tour select { background: #fff; border: 1px solid #b9a970; color: #2a2100; } #tour #tourNext { background: #17343a; border-color: #17343a; color: #fff; font-weight: 700; margin-left: auto; }
+#tour :focus-visible { outline-color: #17343a; } #tour select { width: auto; flex: 1; color-scheme: light; } #tour .row + .row { margin-top: 10px; }
+#tour { max-height: calc(100vh - 56px); overflow-y: auto; } @media (max-height: 560px) { #tour { padding: 12px; font-size: 14px; } #tour p { margin-bottom: 8px; } #tour button, #tour select { min-height: 34px; padding: 4px 12px; } }
 .keycards { columns: 2 400px; column-gap: 16px; } .keycards .card { break-inside: avoid; }
 </style>
 </head>
@@ -328,6 +334,7 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
 
   <section data-page="more" hidden><div class="split">
     <div>
+    <div class="card"><h2>Tour</h2><p class="dim">A walk past everything the app can do. You can stop at any moment.</p><button id="takeTour">Take the tour</button></div>
     <div class="card" id="apartCard" hidden><h2>Windows</h2>
       <label class="check"><input type="checkbox" data-set="controls_apart"> Controls in a window of their own</label>
       <small class="dim">So nothing ever lies over the picture, and you can put them on a second screen. Switched off, they sit beside the picture.</small></div>
@@ -353,7 +360,7 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
     </div>
     <div>
       <div class="card"><h2>Microphone</h2>
-        <label class="check"><input type="checkbox" data-set="clean_mic"> Remove background noise</label>
+        <label class="check"><input type="checkbox" id="cleanMic" data-set="clean_mic"> Remove background noise</label>
         <label class="check"><input type="checkbox" data-set="hear_mic"> Let me hear myself</label>
         <small class="dim">You hear yourself slightly late. If your headset has its own switch for this, use that.</small></div>
       <div class="card"><h2>For chat bots and stream decks</h2><p class="dim">Opening this link fires a random emote. Put a command in place of <b>random</b> for one emote.</p><input id="spawn" readonly aria-label="Link"></div>
@@ -390,6 +397,10 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
   <div class="field"><label for="category">Game or category</label><input id="category" autocomplete="off"><div id="found"></div></div>
   <div class="row"><button class="go" id="saveChannel">Save</button><button data-close>Cancel</button></div></dialog>
 <div id="toast" role="alert" hidden></div>
+<div id="spot" hidden></div>
+<div id="tour" role="dialog" aria-labelledby="tourTitle" aria-describedby="tourText" hidden><h2 id="tourTitle"></h2><p id="tourText"></p>
+  <div class="row"><select id="tourChapter" aria-label="Chapter"></select><small id="tourCount"></small></div>
+  <div class="row"><button id="tourSkip"></button><button id="tourBack">Back</button><button id="tourNext"></button></div></div>
 
 <script>
 "use strict";
@@ -747,6 +758,7 @@ function show() {
   const key = JSON.stringify([s.shortcuts, s.emotes.list, s.tuber, s.screens.character, s.screens.schedule, s.remote_on, picked]);
   if (key !== drawn) { drawn = key; pads(); avatar(); plan(); remote(); }
   fillChoices(); sentence(); scenes(); if (tab === "sound") mixer(); if (tab === "shortcuts") shortcuts();
+  tour();
 }
 
 // ---- shortcuts
@@ -1084,6 +1096,152 @@ $("update").onclick = act(async () => {
   window.ipc?.postMessage("quit");
 });
 $("newRemote").onclick = act(async () => { await call("/remote/new"); await remote(); });
+
+// ---- tour
+/** The key for something as text, for in a sentence. */
+const keyFor = (action, none = "a key you choose") => keyNames(action).join(choices.os === "macos" ? "" : "+") || none;
+const card = (id) => () => $(id)?.closest(".card"), setting = (path) => () => document.querySelector(`[data-set="${path}"]`)?.closest(".check, .field, .sound");
+/** Every stop: chapter, page, what to point at (nothing = just the text), title, text. A stop with `off` explains
+ *  something that can be switched off: when its place isn't there, it points at the switch, or only tells about it. */
+const TOUR = [
+  ["Welcome", "stream", null, "Welcome to Onair", () => "This tour shows you everything the app can do, one thing at a time. It takes about ten minutes. Nothing you see here goes live, and the tour changes none of your settings. Use Next and Back, or the arrow keys, or jump to a chapter below. Skip it whenever you like: it stays under More."],
+  ["The window", "stream", "stage", "What your viewers see", "The big picture is exactly what viewers get, with everything on it. Nobody sees it until you go live, so try things out as much as you want."],
+  ["The window", "stream", "status", "Are you live?", "Under the picture you always read whether anyone can see you, and for how long. While viewers can see you, the whole window turns red. During a test it stays calm."],
+  ["The window", "stream", "notes", "Notices", "When something goes wrong, like a microphone that isn't plugged in or internet that is too slow, a notice appears over the bottom of the picture and says what to do. Viewers don't see those."],
+  ["The window", "stream", "controls", "The controls", "The button Controls, under the picture, shows or hides everything you set up. The controls can sit beside the picture or have a window of their own, for example on a second screen."],
+  ["The window", "stream", "tabs", "The pages", "Every subject has its own page here. There is no Save button: every change works at once, also while you are live."],
+
+  ["Live", "stream", "sentence", "Your stream in one sentence", "This says what viewers see and hear. Click any underlined part to change it. The first one lets you choose again what to show: a game or window, an Android phone, a console through a capture card, or just you."],
+  ["Live", "stream", "named", "Title and category", "Once you log in with Twitch, the title and category of your stream appear here. Click them to change them, also while you are live."],
+  ["Live", "stream", () => $("micVol").closest(".sound"), "Your voice", () => `Drag to make your voice louder or softer for viewers. The bar moves when you talk; keep it out of the red. Mute silences you, and so does ${keyFor("mute")}, also during a game.`],
+  ["Live", "stream", "gameSound", "The game's sound", "The same for the sound of your game, phone or console. This is only what viewers hear: your own volume stays as it is."],
+  ["Live", "stream", () => $("screenButtons").parentElement, "Screens", "With one click viewers see Starting soon, Be right back, Ending soon or Offline instead of your game. Your microphone and game are silent there. Before you go live, you choose here what the stream starts with. Live picture goes back to the game, and Border shows it in a smaller window with artwork around it."],
+  ["Live", "stream", "keysBox", "Pop an emote", "While you are live, your emotes are here as big buttons. One click and it appears on stream.", { tell: true }],
+  ["Live", "stream", "chatCard", "Chat", "While you are live on Twitch, you read your chat here, so you don't need another window for it.", { tell: true }],
+  ["Live", "stream", "cameraBig", "Hide your camera quickly", "While you are live or testing, one button on this page hides your camera, and brings it back.", { tell: true }],
+  ["Live", "stream", "rec", "Record", () => `Records what viewers would see, also without going live. If you do both, the recording goes on when the internet drops. The files are in ${S.record_dir}. They are MKV files: VLC plays them, but iPhones don't.`],
+  ["Live", "stream", "who", "Log in with Twitch", "You need this once to stream to Twitch, and for chat, alerts and your title. Onair shows a code; you check it on Twitch's own website. The app never sees your password."],
+
+  ["Camera", "camera", card("cam2"), "Your camera", "Shows your camera in a corner of the picture. Choose the camera, the corner and how big it is.", { off: "You don't have this page now, because your camera is already the main picture or part of your own scenes." }],
+  ["Camera", "camera", "toAvatar", "Rather not on camera?", "Then use a drawn character that moves when you talk. That has its own page, which comes later in this tour.", { off: "A drawn character that moves when you talk can take the place of a camera. It comes later in this tour." }],
+
+  ["Sound", "sound", card("mic"), "What viewers hear", "Choose your microphone here. Discord and other apps can keep using it. With a phone, console or only your camera, you can also stream the sound of this computer, like Discord or music. With a phone or console you can play its sound here too."],
+  ["Sound", "more", card("cleanMic"), "A cleaner microphone", "Remove background noise takes away fans and hum, and is on from the start. Let me hear myself plays your own voice back to you, a little late."],
+  ["Sound", "sound", "mixing", "Mix the sound yourself", "Every sound has its own strip: volume, mute, a filter that silences what is too quiet, and one that evens out loud and quiet. Add up to three more microphones. You can also record every sound on its own track, to edit them apart later.", { at: "mixing", off: "Want more control? Switch on Mix the sound myself, under More. The Sound page then gets extra microphones, a volume, mute and filters for every sound, and separate tracks in recordings." }],
+
+  ["Emotes", "emotes", card("pads"), "Your emotes", () => `Add pictures or GIFs; Remove background cuts out the subject for you. Click one to show it on stream. The first ten have keys: ${keyFor("emote:0")} is the first.`],
+  ["Emotes", "emotes", "emoteCard", "Make each one special", "Click an emote and its own settings appear: name, chat command, sound, movement, colour effect, speed, size, place, and how many appear at once. You also change the order there, or delete it.", { tell: true }],
+  ["Emotes", "emotes", card("eSize"), "Rules for all emotes", "Viewers can type a command, like !wave, to show an emote. Here you allow that, set how long they must wait in between so nobody floods your stream, and choose the usual size, place and time. Onair can also post the list of commands in chat."],
+  ["Emotes", "more", card("spawn"), "Chat bots and stream decks", "Anything that can open a link on this computer can fire an emote with this one. Keep the link to yourself."],
+
+  ["Avatar", "avatar", card("cutAvatar"), "Your avatar", "A drawn character in place of, or next to, your camera. Add its pictures here: one for quiet is enough, and ones for talking and for closed eyes bring it to life. Switch it on at the top."],
+  ["Avatar", "avatar", () => document.querySelector('[data-set="tuber.threshold"]'), "When does it talk?", "Talk and watch the bar above this. Put the mark just above the level when you are quiet, so the character only moves when you speak."],
+  ["Avatar", "avatar", card("tMotion"), "How it moves and looks", "Choose the movement, how strong and how fast. Make it bigger, put it left, middle or right, and add sparkles, a hop for every emote, or a coloured ring behind it."],
+
+  ["Alerts", "alerts", card("alSecs"), "Alerts", "When someone follows, subscribes, cheers or raids, a card drops into the picture. They are off until you switch them on here, and come from Twitch, so log in first. You set how long they stay, and from how many bits a cheer gets a bigger one."],
+  ["Alerts", "alerts", card("kinds"), "Choose which ones", "Switch each kind on or off, give it a sound of your own, and press Test to see it."],
+  ["Alerts", "alerts", card("tipToken"), "Tips", "Do you get tips through Streamlabs? Paste your token here and they show up as donations. It works like a password, so never show it on stream."],
+
+  ["Screens", "screens", card("c1"), "Make the screens yours", "Four colours change every screen, the bar, the alerts and the mascot together. Set how long a switch takes and whether Ending soon counts down. You can even add your own character to pull the next screen down."],
+  ["Screens", "screens", card("addPlan"), "When you stream", "Fill in your days and times. The Offline screen then shows viewers the next three."],
+  ["Screens", "screens", setting("screens.bar"), "Bar over the game", "A bar at the top with your newest follower, sub, cheer and donation. Choose below which of them it shows."],
+  ["Screens", "screens", card("bSize"), "Border", "Decides how big the game's window is and what shape it has when you choose Border on the Live page."],
+
+  ["Scenes", "scenes", "sceneTabs", "Your own scenes", "A scene is your own arrangement of cameras, windows, pictures and text. Make as many as twenty and switch between them on the Live page.", { at: "advanced", off: "Want to lay everything out yourself? Switch on Build my own scenes. You then place cameras, windows, pictures and text where you want, and switch between arrangements while you are live. Switching it off keeps your scenes." }],
+  ["Scenes", "scenes", card("addItem"), "What is in it", "Add something, then drag it in the picture. Drag its yellow corner to resize it. The top of the list lies in front; Hide keeps a thing without showing it.", { skip: true }],
+  ["Scenes", "scenes", card("sceneName"), "Name and look", "Give the scene a name, and let it bring a screen or the border with it when you choose it.", { skip: true }],
+
+  ["Vertical", "vertical", card("addItem"), "A second, upright picture", "For phones. It has its own layout, which stays the same when you switch scenes. Drag things in the tall picture, just like in a scene.", { at: "vertical.on", off: "Also want to reach people on their phone? Switch on Make a vertical picture too. You get a second, upright picture with its own layout, to record or to stream to another site at the same time. It asks more of your computer." }],
+  ["Vertical", "vertical", "layouts", "Start from a layout", "Choose a ready-made layout here, and change it from there. Below it you choose whether your avatar, emotes, alerts and the bar are in it.", { skip: true }],
+  ["Vertical", "vertical", () => document.querySelector('[data-set="vertical.record"]').closest(".card"), "Where it goes", "Save it to its own file when you record, or send it live to YouTube or another site next to your normal stream. A test never starts it, because that other site has viewers.", { skip: true }],
+
+  ["More", "more", card("site"), "Where you stream", "Twitch only needs you to log in. For YouTube, Kick, Facebook and others you paste a stream key. Anyone who has that key can stream as you, so never show it."],
+  ["More", "shortcuts", "keycards", "Shortcuts", () => `Everything can have a key that also works while you play: going live, recording, muting, screens, scenes and emotes. Click one and press the keys you want. From the start only muting (${keyFor("mute", "none now")}) and the first ten emotes have one.`],
+  ["More", "more", setting("remote_on"), "Your phone as remote", "Switch this on and scan the code. Your phone, on the same Wi-Fi, can then switch scenes and screens, mute you and fire emotes. It can't go live or change settings. Only use it on a network you trust."],
+  ["More", "more", "apartCard", "One window or two", "Choose whether these controls have a window of their own or sit beside the picture."],
+  ["More", "more", card("encoder"), "Quality", "Onair tests your computer and picks the best quality by itself. It goes down when your computer or internet can't keep up. Only choose a different video maker when you have trouble."],
+  ["More", "more", card("checkUpdate"), "Updates", "See which version you have and check for a newer one. It is only checked when you press the button."],
+
+  ["Going live", "stream", "test", "Try it without viewers", "Do this first. It sends a real test stream to Twitch that nobody can see, so you know that your picture, sound and internet work.", { tell: true }],
+  ["Going live", "stream", "go", "Go live", () => `Ready? Press Go live, under the picture. The button then becomes End stream. If the internet drops, Onair connects again by itself.${S.settings.site === "twitch" && !S.twitch.name ? " The first time it asks you to log in with Twitch." : ""}`],
+  ["Going live", "stream", null, "That was everything", "A good way to begin: choose Starting soon, go live, say hello in chat, and switch to Live picture when you are ready. You find this tour again under More. Have fun!"],
+];
+let at = -1, toured = false, before = "stream", drawnStop = -1;
+const seen = (e) => !!e && e.offsetHeight > 8; // hidden, or still empty
+const target = (t) => typeof t === "function" ? t() : t && $(t);
+/** Where stop `n` really goes: its own place, the switch that brings it back, or null to leave it out. */
+function stop(n) {
+  const [chapter, page, t, title, text, o = {}] = TOUR[n], s = S.settings;
+  const there = !(page === "camera" && (s.advanced || s.mode === "me")) && !(page === "scenes" && !s.advanced) && !(page === "vertical" && !s.vertical.on) && !(t === "mixing" && !s.mixing);
+  if ((!there && o.skip) || (t === "test" && s.site !== "twitch")) return null;
+  const words = !there ? o.off : typeof text === "function" ? text() : text;
+  return { chapter, title, words, page: there ? page : o.at ? "more" : "stream", point: there ? () => target(t) : o.at ? setting(o.at) : () => null };
+}
+function goTo(n, way = 1) {
+  while (TOUR[n] && !stop(n)) n += way;
+  if (n < 0) return;
+  if (n >= TOUR.length) return endTour();
+  at = n; tab = stop(n).page; show();
+}
+function startTour() { before = tab; document.querySelector("main").inert = true; $("tour").hidden = false; goTo(0); }
+function endTour() {
+  at = drawnStop = -1; toured = true; tab = before;
+  document.querySelector("main").inert = false; $("tour").hidden = $("spot").hidden = true;
+  if (!S.settings.tour_done) call("/settings", "POST", { tour_done: true }).catch((e) => toast(e.message));
+  show();
+}
+/** Runs with every redraw: starts the tour the first time, and keeps the card next to what it is about. */
+function tour() {
+  const s = S.settings, quiet = !active(S.stream) && !active(S.record) && !active(S.tall.stream) && !active(S.tall.record);
+  if (at < 0) {
+    if (s.tour_done || toured || !quiet || $("panel").hidden || document.querySelector("dialog[open]")) return;
+    return startTour();
+  }
+  // the controls went to the other window, or something else has to be chosen first
+  if ($("panel").hidden) { at = drawnStop = -1; document.querySelector("main").inert = false; $("tour").hidden = $("spot").hidden = true; return; }
+  const p = stop(at);
+  if (!p) return goTo(at);
+  if (tab !== p.page) { tab = p.page; return show(); }
+  const e = p.point(), room = document.querySelector("header").offsetHeight;
+  if (drawnStop !== at) {
+    drawnStop = at;
+    $("tourTitle").textContent = p.title; $("tourText").textContent = p.words;
+    const names = [...new Set(TOUR.map((t) => t[0]))];
+    fill($("tourChapter"), names.map((c, i) => [c, `${i + 1}. ${c}`])); $("tourChapter").value = p.chapter;
+    const stops = TOUR.map((_, n) => n).filter((n) => stop(n));
+    $("tourCount").textContent = `${stops.indexOf(at) + 1} of ${stops.length}`;
+    $("tourBack").disabled = at === 0; $("tourNext").textContent = at === TOUR.length - 1 ? "Done" : at === 0 ? "Start" : "Next";
+    $("tourSkip").hidden = at === TOUR.length - 1; $("tourSkip").textContent = at === 0 ? "Skip the tour" : "Stop";
+    if (seen(e) && $("pages").contains(e)) e.scrollIntoView({ block: e.offsetHeight > $("pages").clientHeight / 2 ? "start" : "center" });
+    $("tourNext").focus();
+  }
+  const box = $("tour"), spot = $("spot"), w = box.offsetWidth, tall = box.offsetHeight, gap = 14;
+  let left = (innerWidth - w) / 2, top = (innerHeight - tall) / 2;
+  spot.hidden = false;
+  if (seen(e)) {
+    const r = e.getBoundingClientRect(), v = $("pages").contains(e) ? $("pages").getBoundingClientRect() : { top: room, bottom: innerHeight, left: 0, right: innerWidth };
+    const a = { left: Math.max(r.left - 6, v.left, 3), right: Math.min(r.right + 6, v.right, innerWidth - 3), top: Math.max(r.top - 6, v.top, room), bottom: Math.min(r.bottom + 6, v.bottom, innerHeight - 3) };
+    Object.assign(spot.style, { left: a.left + "px", top: a.top + "px", width: Math.max(0, a.right - a.left) + "px", height: Math.max(0, a.bottom - a.top) + "px" });
+    const midX = within((a.left + a.right - w) / 2, 12, innerWidth - w - 12), midY = within((a.top + a.bottom - tall) / 2, room + 6, innerHeight - tall - 12);
+    if (a.left - w - gap >= 12) [left, top] = [a.left - w - gap, midY];
+    else if (a.right + w + gap <= innerWidth - 12) [left, top] = [a.right + gap, midY];
+    else if (a.bottom + tall + gap <= innerHeight - 12) [left, top] = [midX, a.bottom + gap];
+    else if (a.top - tall - gap >= room + 6) [left, top] = [midX, a.top - tall - gap];
+    else [left, top] = [midX, innerHeight - tall - 12]; // too big to stay clear of: over its lower part
+  } else Object.assign(spot.style, { left: "50%", top: "50%", width: 0, height: 0 }); // dark everywhere
+  Object.assign(box.style, { left: Math.round(left) + "px", top: Math.round(top) + "px" });
+}
+$("tourNext").onclick = () => goTo(at + 1);
+$("tourBack").onclick = () => goTo(at - 1, -1);
+$("tourSkip").onclick = endTour;
+$("tourChapter").onchange = (ev) => goTo(TOUR.findIndex((t) => t[0] === ev.target.value));
+$("takeTour").onclick = startTour;
+addEventListener("keydown", (ev) => {
+  if (at < 0 || ev.target === $("tourChapter") || ev.ctrlKey || ev.altKey || document.querySelector("dialog[open]")) return;
+  if (ev.key === "Escape") endTour(); else if (ev.key === "ArrowRight") goTo(at + 1); else if (ev.key === "ArrowLeft") goTo(at - 1, -1); else return;
+  ev.preventDefault();
+});
+addEventListener("resize", () => { if (at >= 0) tour(); });
 
 // ---- channel
 

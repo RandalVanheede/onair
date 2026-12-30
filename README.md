@@ -47,6 +47,11 @@ administrator, puts Onair in the Start menu, and adds Microsoft WebView2 when th
 old one. Uninstalling keeps the settings in `%APPDATA%\Onair`. It is not signed, so Windows can warn about an unknown
 publisher: **More info, Run anyway**.
 
+## Tour
+
+After the first choice of what to show, a tour walks past everything the app can do. It can be skipped, and taken again with
+**More, Take the tour**. The stops are the list `TOUR` in `ui/index.html`: a new feature needs a stop there.
+
 ## Updates
 
 **More, Check for updates** asks GitHub for the newest release, only when you press it. A copy made by the Windows installer then
