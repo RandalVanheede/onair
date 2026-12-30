@@ -17,6 +17,7 @@ mod sprite;
 mod stream;
 mod tips;
 mod twitch;
+mod update;
 #[cfg(feature = "window")]
 mod window;
 
@@ -66,6 +67,7 @@ fn start() -> Result<(tokio::runtime::Runtime, Arc<server::App>), String> {
         .block_on(tokio::net::TcpListener::bind(("127.0.0.1", PORT)))
         .map_err(|_| format!("{APP_NAME} is already open. Look for its window."))?;
     let store = settings::Store::open(data_dir()?).map_err(|e| format!("Your settings can't be opened: {e}"))?;
+    update::clean_up(&store.dir);
     let engine = engine::Engine::start(Arc::new(store), rt.handle().clone())?;
     let twitch = Arc::new(twitch::Twitch::new(&engine.store.dir));
     let key = std::env::var("ONAIR_KEY").ok().filter(|k| k.len() >= 16).unwrap_or_else(settings::random_key);

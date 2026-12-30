@@ -47,6 +47,13 @@ administrator, puts Onair in the Start menu, and adds Microsoft WebView2 when th
 old one. Uninstalling keeps the settings in `%APPDATA%\Onair`. It is not signed, so Windows can warn about an unknown
 publisher: **More info, Run anyway**.
 
+## Updates
+
+**More, Check for updates** asks GitHub for the newest release, only when you press it. A copy made by the Windows installer then
+downloads the new `Onair-setup.exe`, checks it against the checksum GitHub gives, closes, updates and opens again; not while
+streaming or recording. Other copies open the download page. To release a version: change `version` in `Cargo.toml`, build
+once so `Cargo.lock` follows, commit, and push a tag with the same number, like `v0.2.0`.
+
 ## Trying it without devices or Twitch
 
 `ONAIR_FAKE=1` replaces every source with test pictures and tones. `ONAIR_RTMP=rtmp://...` streams somewhere else.
@@ -64,6 +71,7 @@ publisher: **More info, Run anyway**.
 | `src/art.rs` | the drawings: mascot, icons, top bar, border |
 | `src/twitch.rs`, `src/tips.rs` | Twitch, tips from Streamlabs |
 | `src/server.rs` | the app's page and phone remote |
+| `src/update.rs` | finding and installing a newer version |
 | `ui/` | what the user sees |
 | `assets/` | the app icon; Windows uses `onair.ico`, made from the two drawings |
 

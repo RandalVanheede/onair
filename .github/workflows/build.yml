@@ -1,4 +1,5 @@
-# Not run yet: push to GitHub to try it. Builds, tests and packages for the three systems.
+# Builds, tests and packages for the three systems. A tag like v0.2.0 also publishes the Windows installer, which is
+# where "Check for updates" in the app looks.
 name: build
 on:
   push:
@@ -50,3 +51,18 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }} # the app is there even when a test fails
         with: { name: onair-macos, path: onair-macos.zip }
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: The tag must be the version the app thinks it is
+        run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      - run: gh run download "$GITHUB_RUN_ID" --name onair-windows
+      - run: gh release create "$GITHUB_REF_NAME" Onair-setup.exe --verify-tag --title "Onair ${GITHUB_REF_NAME#v}" --generate-notes

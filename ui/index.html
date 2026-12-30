@@ -357,7 +357,10 @@ kbd { font: 600 15px/1 inherit; font-family: inherit; display: inline-block; min
         <label class="check"><input type="checkbox" data-set="hear_mic"> Let me hear myself</label>
         <small class="dim">You hear yourself slightly late. If your headset has its own switch for this, use that.</small></div>
       <div class="card"><h2>For chat bots and stream decks</h2><p class="dim">Opening this link fires a random emote. Put a command in place of <b>random</b> for one emote.</p><input id="spawn" readonly aria-label="Link"></div>
-      <div class="card"><h2>Quality</h2><p id="quality"></p><div class="field"><label for="encoder">Video made by</label><select id="encoder" data-set="encoder"></select></div><p class="dim" id="encoderNow"></p><p class="dim" id="built"></p><small class="dim">Chosen for this computer. It goes down by itself when the computer or the internet can't keep up.</small></div>
+      <div class="card"><h2>Updates</h2><p id="version"></p><p class="dim" id="built"></p>
+        <div class="row"><button id="checkUpdate">Check for updates</button><button class="go" id="update" hidden></button></div>
+        <small class="dim" id="updateHelp"></small></div>
+      <div class="card"><h2>Quality</h2><p id="quality"></p><div class="field"><label for="encoder">Video made by</label><select id="encoder" data-set="encoder"></select></div><p class="dim" id="encoderNow"></p><small class="dim">Chosen for this computer. It goes down by itself when the computer or the internet can't keep up.</small></div>
     </div>
   </div></section>
 </div>
@@ -697,6 +700,12 @@ function show() {
   if ($("status").dataset.key !== sk) { $("status").dataset.key = sk; $("status").replaceChildren(head ? h("b", {}, head) : "", rest); }
   $("status").title = live === "live" ? `${S.quality}, ${(S.stream.kbps / 1000).toFixed(1)} Mbit/s` : "";
   $("built").textContent = "This copy was built " + new Date(S.built * 1000).toLocaleString();
+  const u = S.update, loading = u.percent !== null;
+  $("version").textContent = u.found ? `Version ${u.found} is out. You have ${u.version}.` : `You have version ${u.version}.`;
+  $("checkUpdate").hidden = !!u.found; $("update").hidden = !u.found; $("update").disabled = loading;
+  $("update").textContent = loading ? `Downloading… ${u.percent}%` : u.installed ? "Update now" : "Go to the download";
+  $("updateHelp").textContent = u.found && u.installed ? "Onair closes, updates and opens again. Your settings stay." : "Asks GitHub, only when you press this.";
+  $("updateHelp").hidden = !!u.found && !u.installed;
   $("quality").textContent = S.ready ? S.quality.replace("p", "p at ") + " pictures a second" : "Checking…";
   for (const b of all("[data-mute]")) { const on = b.dataset.mute === "mic" ? S.muted : s.mixer[b.dataset.mute].mute; b.setAttribute("aria-pressed", on); }
   $("cameraBig").hidden = !on || s.advanced || s.mode === "me" || !s.camera; $("cameraBig").setAttribute("aria-pressed", !s.camera_on);
@@ -1065,6 +1074,15 @@ async function remote() {
     $("qr").replaceChildren(svg); $("remoteUrl").textContent = r.url;
   } catch (e) { $("remoteUrl").textContent = e.message; }
 }
+$("checkUpdate").onclick = act(async (ev) => {
+  const b = ev.currentTarget; b.disabled = true;
+  try { if (!(await call("/update/check")).found) toast("You have the newest version."); } finally { b.disabled = false; }
+});
+$("update").onclick = act(async () => {
+  if (!S.update.installed) return call("/open", "POST", { url: "https://github.com/RandalVanheede/onair/releases/latest" });
+  await call("/update/install");
+  window.ipc?.postMessage("quit");
+});
 $("newRemote").onclick = act(async () => { await call("/remote/new"); await remote(); });
 
 // ---- channel

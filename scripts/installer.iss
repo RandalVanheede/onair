@@ -44,6 +44,8 @@ Name: "{autodesktop}\Onair"; Filename: "{app}\onair.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\onair.exe"; Description: "{cm:LaunchProgram,Onair}"; Flags: nowait postinstall skipifsilent
+; the app updates itself with /SILENT /UPDATE=1, and has to come back
+Filename: "{app}\onair.exe"; Flags: nowait; Check: IsUpdate
 
 [UninstallDelete]
 ; the web cache; settings in %APPDATA%\Onair stay
@@ -52,6 +54,11 @@ Type: filesandordirs; Name: "{app}\onair.exe.WebView2"
 [Code]
 const
   WebView = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+function IsUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:UPDATE|0}') = '1');
+end;
 
 function HasWebView: Boolean;
 var

@@ -7,6 +7,7 @@ use crate::sprite::{Sprite, remove_background};
 use crate::stream::Target;
 use crate::tips::Tips;
 use crate::twitch::{Cooldowns, Twitch, find, media_name};
+use crate::update::{self, Updates};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
@@ -42,6 +43,7 @@ pub struct App {
     ends: std::sync::atomic::AtomicU64,
     pub keys: Keys,
     look: Mutex<Look>,
+    updates: Updates,
 }
 
 /// What the controls are on, so the window with the picture can show that too, like the boxes of a scene.
@@ -157,6 +159,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/picture/{what}", post(add_picture).delete(delete_picture))
         .route("/remote", get(remote_info))
         .route("/remote/new", post(new_remote_key))
+        .route("/update/check", post(async |State(app): Shared| -> Answer { Ok(Json(json!({ "found": app.updates.check().await? }))) }))
+        .route("/update/install", post(install_update))
         .route("/open", post(open))
         .route("/spawn/{command}", get(spawn))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
@@ -180,6 +184,7 @@ impl App {
             ends: Default::default(),
             keys: Keys::default(),
             look: Mutex::default(),
+            updates: Updates::default(),
         })
     }
 
@@ -215,6 +220,7 @@ async fn state(State(app): Shared) -> Json<Value> {
         "look": *app.look.lock().unwrap(),
         "tips": *app.tips.status.lock().unwrap(),
         "testing": app.testing.load(std::sync::atomic::Ordering::Relaxed),
+        "update": app.updates.status(),
         "built": env!("BUILT").parse::<u64>().unwrap_or(0),
         "ready": e.measured.load(std::sync::atomic::Ordering::Relaxed),
         "quality": format!("{}p{}", tier.h, tier.fps),
@@ -830,9 +836,25 @@ struct Link {
     url: String,
 }
 
-/// Opens a Twitch page in the normal browser.
+/// Gets the update and starts it. The page closes the app after this.
+async fn install_update(State(app): Shared) -> Answer {
+    let busy = || Oops::from("Stop your stream and recording first. Updating closes the app.".to_string());
+    if app.engine.sending() {
+        return Err(busy());
+    }
+    let setup = app.updates.download(&app.engine.store.dir).await?;
+    // nothing may start between looking and closing
+    let _one = app.engine.starting.lock().unwrap();
+    if app.engine.sending() {
+        return Err(busy());
+    }
+    update::install(&setup)?;
+    ok()
+}
+
+/// Opens a Twitch page, or where new versions are, in the normal browser.
 async fn open(Json(link): Json<Link>) -> Answer {
-    if !link.url.starts_with("https://www.twitch.tv/") && !link.url.starts_with("https://dashboard.twitch.tv/") {
+    if !link.url.starts_with("https://www.twitch.tv/") && !link.url.starts_with("https://dashboard.twitch.tv/") && link.url != update::PAGE {
         return Err(missing());
     }
     #[cfg(windows)]
